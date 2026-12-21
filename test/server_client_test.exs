@@ -1,0 +1,296 @@
+defmodule Duckpanel.ServerClientTest do
+  use ExUnit.Case
+  alias Duckpanel.ServerClient, as: S
+
+  setup do
+    owner = self()
+    {:ok, l} = :gen_tcp.listen(0, [:binary, active: false, packet: :line, ip: {127, 0, 0, 1}])
+    {:ok, p} = :inet.port(l)
+
+    opts = [
+      key: "abc",
+      endpoint: "http://127.0.0.1:#{p}",
+      logger: &send(owner, &1),
+      shutdown_timeout_ms: 0
+    ]
+
+    %{opts: opts, listener: l}
+  end
+
+  defp events(s), do: :sys.get_state(s).events
+
+  test "isolated contexts and merge order", %{opts: o} do
+    s = start_supervised!({S, [{:default_props, %{"$runtime" => "bad", x: 0, y: 0}} | o]})
+
+    1..40
+    |> Task.async_stream(fn i ->
+      c = S.context(s, to_string(i), %{x: i, y: i})
+      S.track(c, "buy", %{y: 99}, time: 42)
+    end)
+    |> Stream.run()
+
+    assert length(events(s)) == 40
+
+    for event <- events(s) do
+      assert %{"distinct_id" => id, "props" => p, "time" => 42} = event
+
+      assert p == %{
+               "$platform" => "server",
+               "$runtime" => "elixir",
+               "$runtime_version" => System.version(),
+               "x" => String.to_integer(id),
+               "y" => 99
+             }
+    end
+
+    c = S.context(s, "a")
+    S.set_user_properties(c, %{x: 1})
+    S.set_once(c, "b", %{x: 1})
+    S.increment(c, "n", 2)
+
+    assert Enum.map(Enum.drop(events(s), 40), &{&1["event"], &1["distinct_id"]}) == [
+             {"$set", "a"},
+             {"$set_once", "b"},
+             {"$add", "a"}
+           ]
+  end
+
+  test "invalid IDs and merged overflow warn once", %{opts: o} do
+    s = start_supervised!({S, o})
+    S.track(s, "missing")
+    S.increment(s, nil, "n")
+    S.set_once(s, "", %{})
+    S.set_user_properties(s, 1, %{})
+    S.capture_error(s, RuntimeError.exception("x"), distinct_id: nil)
+
+    for _ <- 1..5 do
+      assert_receive "duckpanel: " <> msg
+      assert msg =~ "distinct_id"
+    end
+
+    S.track(s, "a", "big", Map.new(1..253, &{to_string(&1), 1}))
+    assert_receive "duckpanel: " <> _
+    refute_received _
+    assert events(s) == []
+  end
+
+  defp assert_error_ids(events) do
+    assert Enum.map(events, &{&1["props"]["$error_message"], &1["distinct_id"]}) == [
+             {"bound", "x"},
+             {"override", "y"},
+             {"anonymous", "$server"}
+           ]
+  end
+
+  test "capture_error distinct_id precedence", %{opts: o} do
+    s = start_supervised!({S, o})
+    c = S.context(s, "x")
+    S.capture_error(c, RuntimeError.exception("bound"))
+    S.capture_error(c, RuntimeError.exception("override"), distinct_id: "y")
+    S.capture_error(s, RuntimeError.exception("anonymous"))
+    refute_received "duckpanel: " <> _
+
+    for id <- [nil, "", 42] do
+      S.capture_error(c, RuntimeError.exception("invalid #{inspect(id)}"), distinct_id: id)
+      assert_received "duckpanel: invalid distinct_id"
+      refute_received "duckpanel: " <> _
+    end
+
+    assert_error_ids(events(s))
+  end
+
+  defp adapter_line(port) do
+    assert_receive {^port, {:data, {:eol, line}}}, 5000
+    :json.decode(line)
+  end
+
+  defp command(port, cmd, args, warnings \\ []) do
+    request = Map.merge(args, %{cmd: cmd, id: cmd})
+    Port.command(port, [:json.encode(request), "\n"])
+    for warning <- warnings, do: assert(%{"warning" => ^warning} = adapter_line(port))
+    assert %{"id" => ^cmd, "ok" => true, "value" => value} = adapter_line(port)
+    value
+  end
+
+  test "server adapter capture_error distinct_id precedence", %{opts: o, listener: l} do
+    port =
+      Port.open({:spawn_executable, System.find_executable("elixir")}, [
+        :binary,
+        :exit_status,
+        line: 4096,
+        args: [
+          "-pa",
+          Application.app_dir(:duckpanel, "ebin"),
+          "-e",
+          ~s|Application.ensure_all_started(:duckpanel); Code.require_file("conformance/server_adapter.exs")|
+        ]
+      ])
+
+    try do
+      assert %{"hello" => _} = adapter_line(port)
+      command(port, "init", %{key: "abc", options: %{endpoint: o[:endpoint]}})
+      handle = command(port, "context", %{distinct_id: "x"})
+      command(port, "capture_error", %{context: handle, message: "bound"})
+      command(port, "capture_error", %{context: handle, message: "override", distinct_id: "y"})
+
+      command(port, "capture_error", %{context: handle, message: "invalid", distinct_id: :null}, [
+        "duckpanel: invalid distinct_id"
+      ])
+
+      command(port, "capture_error", %{message: "anonymous"})
+      body = Task.async(fn -> serve(l) end)
+      command(port, "flush", %{})
+      assert_error_ids(:json.decode(Task.await(body))["events"])
+      command(port, "close", %{})
+      assert_receive {^port, {:exit_status, 0}}, 5000
+    after
+      if Port.info(port), do: Port.close(port)
+    end
+  end
+
+  defmodule FailingServer do
+    @moduledoc false
+    use GenServer
+    @impl true
+    def init(_), do: {:ok, nil}
+    @impl true
+    def handle_cast(:fail, _), do: raise("server failure")
+  end
+
+  @tag capture_log: true
+  test "anonymous errors and opt-in crash capture", %{opts: o} do
+    owner = self()
+
+    s =
+      start_supervised!(
+        {S,
+         [
+           {:capture_errors, true},
+           {:before_send,
+            fn report ->
+              send(owner, report)
+              report
+            end}
+           | o
+         ]}
+      )
+
+    S.capture_error(s, RuntimeError.exception("manual"))
+    assert_receive %{"$handled" => true}
+    {pid, ref} = spawn_monitor(fn -> raise "automatic" end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, {%RuntimeError{}, _}}
+    assert_receive %{"$handled" => false, "$error_message" => "automatic"}, 2000
+    Task.start(fn -> raise "task failure" end)
+    assert_receive %{"$handled" => false, "$error_message" => "task failure"}, 2000
+    {:ok, pid} = GenServer.start(FailingServer, nil)
+    GenServer.cast(pid, :fail)
+    assert_receive %{"$error_message" => "server failure"}, 2000
+    refute_receive %{"$error_message" => "server failure"}
+    assert Enum.map(events(s), & &1["distinct_id"]) == List.duplicate("$server", 4)
+  end
+
+  test "error call sites, hook and limiter", %{opts: o} do
+    s = start_supervised!({S, [{:before_send, &Map.put(&1, "edited", true)} | o]})
+    c = S.context(s, "x", %{team: 1})
+    e = RuntimeError.exception("oops")
+    for _ <- 1..7, do: S.capture_error(c, e)
+    S.capture_error(c, e, distinct_id: "y", context: %{a: 1})
+    assert length(events(s)) == 6
+    assert %{"distinct_id" => "y", "props" => p} = List.last(events(s))
+
+    assert %{
+             "team" => 1,
+             "edited" => true,
+             "$trail" => [],
+             "$environment" => "production",
+             "$context" => %{a: 1}
+           } = p
+
+    refute Map.has_key?(p, "$session_id")
+    assert hd(p["$frames"])["line"] != hd(hd(events(s))["props"]["$frames"])["line"]
+  end
+
+  test "oldest events are evicted and drops reported once on shutdown", %{opts: o, listener: l} do
+    s =
+      start_supervised!(
+        {S, Keyword.merge(o, flush_at: 200, max_queued_events: 100, shutdown_timeout_ms: 3000)}
+      )
+
+    for i <- 1..105,
+        do: S.track(s, to_string(i), "import", %{"$os" => "ignored"}, time: 123, ttl: %{days: 2})
+
+    body = Task.async(fn -> serve(l) end)
+    S.shutdown(s)
+    assert %{"sdk" => %{"dropped" => 5}, "events" => events} = :json.decode(Task.await(body))
+    assert length(events) == 100
+    assert %{"distinct_id" => "6", "ttl_days" => 2} = hd(events)
+    refute Map.has_key?(hd(events)["props"], "$os")
+    refute_received "duckpanel: " <> _
+  end
+
+  test "shutdown bounds in-flight delivery and ignores later calls", %{opts: o} do
+    s = start_supervised!({S, Keyword.merge(o, shutdown_timeout_ms: -1, flush_at: 1)})
+    assert_receive "duckpanel: invalid shutdown_timeout_ms" <> _
+    S.track(s, "x", "e")
+    S.shutdown(s)
+    assert_receive "duckpanel: " <> msg
+    assert msg =~ "1"
+    S.track(s, "x", "late")
+    assert_receive "duckpanel: " <> _
+    assert events(s) == []
+  end
+
+  defp serve(l) do
+    {:ok, s} = :gen_tcp.accept(l, 8000)
+
+    headers =
+      Stream.repeatedly(fn ->
+        {:ok, h} = :gen_tcp.recv(s, 0, 3000)
+        h
+      end)
+      |> Enum.take_while(&(&1 != "\r\n"))
+      |> Enum.join()
+
+    [_, len] = Regex.run(~r/content-length: (\d+)/i, headers)
+    :inet.setopts(s, packet: :raw)
+    {:ok, b} = :gen_tcp.recv(s, String.to_integer(len), 3000)
+    :gen_tcp.send(s, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    :gen_tcp.close(s)
+    :zlib.gunzip(b)
+  end
+
+  defp beam(script) do
+    port =
+      Port.open({:spawn_executable, System.find_executable("elixir")}, [
+        :binary,
+        :exit_status,
+        args: [
+          "-pa",
+          Application.app_dir(:duckpanel, "ebin"),
+          "--no-halt",
+          "-e",
+          script <> "; IO.puts(:ready)"
+        ]
+      ])
+
+    assert_receive {^port, {:data, "ready\n"}}, 5000
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    {_, 0} = System.cmd("kill", ["-TERM", to_string(pid)])
+    assert_receive {^port, {:exit_status, status}}, 6000
+    status
+  end
+
+  test "BEAM SIGTERM drains a supervised client and retains exit status", %{opts: o, listener: l} do
+    baseline = beam(":ok")
+    body = Task.async(fn -> serve(l) end)
+
+    assert baseline ==
+             beam("""
+             Application.ensure_all_started(:duckpanel)
+             {:ok,p}=DynamicSupervisor.start_child(Duckpanel.Supervisor,{Duckpanel.ServerClient,[key: "abc",endpoint: "#{o[:endpoint]}"]})
+             Duckpanel.ServerClient.track(p,"x","termination")
+             """)
+
+    assert Task.await(body) =~ "termination"
+  end
+end

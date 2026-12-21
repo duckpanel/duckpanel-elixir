@@ -1,0 +1,8 @@
+.cache/
+.DS_Store
+progress.md
+PREFERENCES.md
+/_build/
+/deps/
+/erl_crash.dump
+.env
