@@ -40,6 +40,7 @@ defmodule Duckpanel.Client do
         max_queued_events: clamp(opts, :max_queued_events, 10_000, 100, 100_000),
         flight: nil,
         clock: Timing.clock(opts),
+        screen: nil,
         timers: %{},
         save_timer: nil,
         waiters: [],
@@ -232,10 +233,25 @@ defmodule Duckpanel.Client do
     _, _ -> invalid(s, "invalid error report or before_send callback")
   end
 
+  defp screen(s, name, time) do
+    if is_binary(name) and name != "" and String.valid?(name) do
+      {prefix, rest} = Enum.split(String.codepoints(name), 200)
+      if rest != [], do: Duckpanel.warn(s.logger, "screen name cut to 200 characters")
+      s = %{s | screen: IO.iodata_to_binary(prefix)}
+      crumb = %{"kind" => "screen", "message" => s.screen, "t" => time}
+      if s.out, do: s, else: %{s | trail: Enum.take(s.trail ++ [crumb], -100)}
+    else
+      invalid(s, "screen name required")
+    end
+  end
+
   # Retain the monitor only. A late completion cannot match any discarded batch.
   defp discard(s), do: %{s | events: [], batches: [], dropped: 0, trail: [], timers: %{}}
 
   @impl true
+  def handle_call({:submit, {:screen, name, time}}, _, s),
+    do: {:reply, :ok, screen(s, name, time)}
+
   def handle_call({:submit, _}, _, %{out: true} = s), do: {:reply, :ok, s}
   def handle_call({:submit, message}, _, s), do: {:reply, :ok, update(message, s)}
 

@@ -18,6 +18,7 @@ defmodule Duckpanel.Report do
         "$frames" => frames(stack),
         "$trail" => s.trail
       }
+      |> optional("$screen_name", Map.get(s, :screen))
       |> optional("$context", context)
       |> optional("$release", opts[:release])
       |> optional("$debug_id", opts[:debug_id])

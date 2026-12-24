@@ -178,4 +178,79 @@ defmodule Duckpanel.DeviceTest do
     first = clock.()
     assert clock.() >= first
   end
+
+  test "screen appears in the hook and error trail", %{client: c} do
+    Duckpanel.capture_error(c, RuntimeError.exception("first"), [])
+    assert_receive {:report, first}
+    refute Map.has_key?(first, "$screen_name")
+    assert :ok = Duckpanel.screen(c, "Order 8841")
+    Duckpanel.capture_error(c, RuntimeError.exception("second"), [])
+
+    assert_receive {:report,
+                    %{
+                      "$screen_name" => "Order 8841",
+                      "$trail" => [%{"kind" => "screen", "message" => "Order 8841", "t" => t}]
+                    }}
+
+    assert is_integer(t)
+    assert List.last(:sys.get_state(c).events)["props"]["$screen_name"] == "Order 8841"
+  end
+
+  test "screen limits count code points and invalid names preserve the screen", %{client: c} do
+    Duckpanel.screen(c, String.duplicate("x", 300))
+    assert_receive "duckpanel: screen name cut to 200 characters"
+    assert :sys.get_state(c).screen == String.duplicate("x", 200)
+    ducks = String.duplicate("🦆", 200)
+    Duckpanel.screen(c, ducks)
+
+    for name <- ["", nil, <<255>>] do
+      Duckpanel.screen(c, name)
+      assert_receive "duckpanel: screen name required"
+      assert :sys.get_state(c).screen == ducks
+    end
+
+    assert length(:sys.get_state(c).trail) == 2
+  end
+
+  test "screen survives reset and consent changes", %{client: c} do
+    Duckpanel.screen(c, "Home")
+    Duckpanel.reset(c)
+    assert :sys.get_state(c).screen == "Home"
+    Duckpanel.opt_out(c)
+    Duckpanel.opt_in(c)
+    assert :sys.get_state(c).screen == "Home"
+    Duckpanel.opt_out(c)
+    Duckpanel.screen(c, "Settings")
+    Duckpanel.opt_in(c)
+    assert %{screen: "Settings", trail: []} = :sys.get_state(c)
+  end
+end
+
+defmodule Duckpanel.RouteTest do
+  use ExUnit.Case
+
+  test "screen warns before init" do
+    assert ExUnit.CaptureIO.capture_io(:stderr, fn -> Duckpanel.screen("Home") end) =~
+             "duckpanel: missing client"
+  end
+
+  test "route names mask only complete dynamic segments without a client" do
+    for {route, expected} <- [
+          {"/orders/8841", "/orders/*"},
+          {"/orders/8841?tab=items", "/orders/*"},
+          {"/docs/v1/intro#top", "/docs/v1/intro"},
+          {"/settings/profile", "/settings/profile"},
+          {"/u/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f/edit", "/u/*/edit"},
+          {"/blog/2024/12/my-post", "/blog/*/*/my-post"},
+          {"/level_1", "/level_1"},
+          {"/", "/"},
+          {"abcDEF123456ghiJKL", "*"},
+          {"deadbeefcafe/report-2024/v1/١٢٣", "deadbeefcafe/report-2024/v1/١٢٣"},
+          {"//abcdef123456/", "//*/"},
+          {"?x", "/"},
+          {nil, "/"}
+        ] do
+      assert Duckpanel.route_name(route) == expected
+    end
+  end
 end

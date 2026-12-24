@@ -92,7 +92,26 @@ defmodule Duckpanel do
     submit(client, {:track, event, props, opts, System.system_time(:millisecond)})
   end
 
-  for action <- [:identify, :register, :set_user_properties, :set_once] do
+  @dynamic_segment ~r/\A(?:[0-9]+|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?=.*[0-9])[0-9A-Fa-f]{12,}|(?=.*[0-9])[A-Za-z0-9_-]{16,})\z/
+
+  @doc "Strips query strings and fragments and replaces ID-like path segments with *."
+  def route_name(route) when is_binary(route) do
+    case :binary.split(route, ["?", "#"]) do
+      ["" | _] ->
+        "/"
+
+      [path | _] ->
+        path
+        |> String.split("/")
+        |> Enum.map_join("/", &route_segment/1)
+    end
+  end
+
+  def route_name(_), do: "/"
+
+  defp route_segment(part), do: if(Regex.match?(@dynamic_segment, part), do: "*", else: part)
+
+  for action <- [:screen, :identify, :register, :set_user_properties, :set_once] do
     def unquote(action)(value), do: unquote(action)(__MODULE__, value)
 
     def unquote(action)(client, value),
