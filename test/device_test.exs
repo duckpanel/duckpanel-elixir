@@ -30,7 +30,7 @@ defmodule Duckpanel.DeviceTest do
       File.rm_rf!(dir)
     end)
 
-    %{client: client, advance: fn ms -> Agent.update(clock, &(&1 + ms)) end}
+    %{client: client, clock: clock, advance: fn ms -> Agent.update(clock, &(&1 + ms)) end}
   end
 
   test "track refuses SDK events and leaves user updates available", %{client: client} do
@@ -108,6 +108,11 @@ defmodule Duckpanel.DeviceTest do
     assert [%{"props" => %{"$duration_ms" => 50}}] = :sys.get_state(c).events
   end
 
+  test "reserved event names are valid timer names", %{client: c} do
+    Duckpanel.time(c, "$error")
+    assert Map.has_key?(:sys.get_state(c).timers, "$error")
+  end
+
   test "only 100 valid names can run", %{client: c} do
     for name <- ["", 4, nil, <<255>>, String.duplicate("a", 256)] do
       Duckpanel.time(c, name)
@@ -123,8 +128,9 @@ defmodule Duckpanel.DeviceTest do
     assert [%{"props" => %{"$name" => "t0"}}] = :sys.get_state(c).events
   end
 
-  test "rounds half up and caps at one day", %{client: c, advance: advance} do
+  test "rounds half up and caps at one day", %{client: c, clock: clock, advance: advance} do
     for ms <- [1.4, 2.5, 86_400_000, 86_400_001] do
+      Agent.update(clock, fn _ -> 0 end)
       Duckpanel.time(c, "a")
       advance.(ms)
       Duckpanel.time_end(c, "a")
@@ -151,6 +157,7 @@ defmodule Duckpanel.DeviceTest do
     Duckpanel.time(c, "b")
     Duckpanel.time_end(c, "missing")
     refute_received "duckpanel: " <> _
+    assert :sys.get_state(c).events == []
     assert :sys.get_state(c).timers == %{}
     Duckpanel.opt_in(c)
     Duckpanel.time_end(c, "a")

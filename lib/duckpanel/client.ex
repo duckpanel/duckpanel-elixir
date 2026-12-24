@@ -119,7 +119,8 @@ defmodule Duckpanel.Client do
 
   defp update({:time, name, _}, s) do
     cond do
-      Validation.track(name, %{}) != :ok ->
+      not is_binary(name) or not String.valid?(name) or
+          length(String.codepoints(name)) not in 1..255 ->
         invalid(s, "invalid timer name")
 
       Map.has_key?(s.timers, name) ->
