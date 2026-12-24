@@ -1,6 +1,6 @@
 defmodule Duckpanel.Adapter do
   @moduledoc false
-  @options ~w(flush_at max_queued_events opt_out_by_default ttl capture_errors environment release app_version debug_id update_id)a
+  @options ~w(flush_at max_queued_events opt_out_by_default ttl performance performance_sample_rate capture_errors environment release app_version debug_id update_id)a
 
   def run do
     Application.put_env(:duckpanel, :logger, fn line -> write(%{warning: line}) end)
@@ -9,14 +9,14 @@ defmodule Duckpanel.Adapter do
       hello: %{
         sdk: Duckpanel.sdk_name(),
         version: Duckpanel.version(),
-        contract: "1.2",
+        contract: "1.3",
         capabilities:
           ~w(storage sync_storage gzip exceptions instances await_flush device_info dev_environment),
         skips: %{
           "C-PLAT-5" => "The standalone adapter has no host application version.",
           "C-PLAT-8" => "The headless core receives no shell lifecycle notifications.",
           "C-PLAT-9" => "There is no browser page lifecycle.",
-          "C-PLAT-11" => "The core supports manual capture only.",
+          "C-PLAT-11" => "Uncaught error hooks are covered by the SDK's own tests.",
           "C-PLAT-12" => "The core has no console hook."
         }
       }
@@ -33,7 +33,10 @@ defmodule Duckpanel.Adapter do
 
   defp reply(id, cmd, args) do
     result = execute(cmd, args)
-    value = if cmd in ["has_opted_out", "ttl_days", "endpoint"], do: result, else: :null
+
+    value =
+      if cmd in ["has_opted_out", "ttl_days", "endpoint", "route_name"], do: result, else: :null
+
     write(%{id: id, ok: true, value: value})
   rescue
     e -> write(%{id: id, ok: false, error: Exception.message(e)})
@@ -59,11 +62,23 @@ defmodule Duckpanel.Adapter do
       a["key"],
       options(a) ++
         [
+          clock: fn -> :persistent_term.get({__MODULE__, :now}, 0) end,
           endpoint: endpoint(a["options"] || %{}),
           storage_directory: System.get_env("DUCKPANEL_CONFORMANCE_STATE_DIR")
         ]
     )
   end
+
+  defp execute("clock", a) do
+    key = {__MODULE__, :now}
+    :persistent_term.put(key, :persistent_term.get(key, 0) + a["advance_ms"])
+  end
+
+  defp execute("time", a), do: Duckpanel.time(a["name"])
+  defp execute("time_end", a), do: Duckpanel.time_end(a["name"], Map.get(a, "props", %{}))
+  defp execute("screen", a), do: Duckpanel.screen(a["name"])
+  defp execute("route", a), do: Duckpanel.screen(Duckpanel.route_name(a["path"]))
+  defp execute("route_name", a), do: Duckpanel.route_name(a["route"])
 
   defp execute("track", a),
     do: Duckpanel.track(Duckpanel, a["event"], Map.get(a, "props", %{}), options(a))
@@ -77,6 +92,11 @@ defmodule Duckpanel.Adapter do
   defp execute("opt_out", _), do: Duckpanel.opt_out()
   defp execute("opt_in", _), do: Duckpanel.opt_in()
   defp execute("has_opted_out", _), do: Duckpanel.opted_out?()
+
+  defp execute("capture_error", %{"unhandled" => true, "message" => message}) do
+    {:current_stacktrace, [_ | frames]} = Process.info(self(), :current_stacktrace)
+    send(Duckpanel, {:crash, RuntimeError.exception(message), frames})
+  end
 
   defp execute("capture_error", a),
     do:

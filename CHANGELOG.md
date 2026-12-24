@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On the device client, `capture_errors: true` was accepted and ignored in 0.1.0; it now reports crashed processes, so an app that already passes it starts sending those errors after upgrading.
+- Device `time` and `time_end` measure named operations.
+- Device `screen` sets `$screen_name` on error reports. Use `route_name` to normalise paths.
+- Device init accepts `performance` and `performance_sample_rate`.
+- Device `track` refuses reserved performance event names.
+- Device error reports include `$mechanism` and 1-based frame lines when available. The BEAM provides no column numbers.
 - Server `time/2` and `time/3` return timer handles for `time_end/2`.
 - Server `track` refuses reserved performance event names.
 - Server error reports include `$mechanism` and omit line or column numbers the runtime does not provide. The BEAM records no column.

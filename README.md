@@ -61,6 +61,38 @@ or 10 seconds by default. Use `Duckpanel.flush(5_000)` to wait up to five
 seconds for the current send attempts. Failed attempts can remain queued
 for retry.
 
+Device `track` warns and drops events named `$error`, `$timing`, `$app_start`,
+`$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` or `$network_stats`.
+
+## Timings
+
+```elixir
+Duckpanel.time("import")
+n = import_rows()
+Duckpanel.time_end("import", %{rows: n})
+```
+
+Timers use a monotonic clock and round to whole milliseconds. Durations
+over 24 hours are dropped with a warning. Timings omit registered properties.
+Keys passed to `time_end` cannot start with `$`.
+
+Use names of 1–255 characters. Starting a running timer warns and restarts
+it. Starting a 101st timer or ending one that isn't running warns and does
+nothing.
+
+## Screens
+
+Call `Duckpanel.screen(name)` when the screen changes. The client sends the
+name as given, so keep IDs out. It warns and truncates names longer than
+200 characters. For paths, use `Duckpanel.screen(Duckpanel.route_name(path))`.
+For example, `/orders/42?tab=items` becomes `/orders/*`.
+
+## Performance options
+
+The device client accepts `performance` and `performance_sample_rate` (0–1,
+default 1) at init for contract compatibility. Elixir collects no automatic
+performance measurements. These options leave custom timers unaffected.
+
 ## Identify
 
 ```elixir
@@ -94,7 +126,7 @@ Months follow the UTC calendar.
 Duckpanel.track("preview_opened", %{}, ttl: %{days: 2})
 ```
 
-## Manual error capture
+## Error capture
 
 ```elixir
 try do
@@ -106,8 +138,14 @@ rescue
 end
 ```
 
-The core installs no automatic error hooks. Manual capture saves accepted
-reports before returning.
+Manual capture saves accepted reports before returning. Reports set
+`$mechanism` to `exception` and include the current `$screen_name` when set.
+Stack frames include a 1-based line number when available. The BEAM
+provides no column number.
+
+Automatic capture is off by default. Pass `capture_errors: true` at init to
+report crashed processes with `$handled` set to false. Normal and shutdown
+exits, including supervisor stops, are ignored. Logger output is unchanged.
 
 ## Offline storage
 
@@ -220,9 +258,9 @@ before sending. The client creates no sessions and adds no `$session_id`,
 
 ## Conformance
 
-The device client meets contract 1.2; the server client meets contract 1.3 (checked against the untagged 1.3 suite).
+Both clients meet contract 1.3 as checked against the untagged suite.
 
 | Conformance report | PASS | FAIL | SKIP | Skipped rules |
 | --- | ---: | ---: | ---: | --- |
-| [Device](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.2.txt) | 52 | 0 | 3 | C-PLAT-5, C-PLAT-8, C-PLAT-9 |
+| [Device](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.3.txt) | 61 | 0 | 16 | C-PLAT-5, C-PLAT-8, C-PLAT-9 (platform); C-NAT-4, C-PERF-1, C-PERF-3, C-PERF-4, C-HANG-1, C-HANG-2, C-ATT-1–7 (not applicable to a headless client) |
 | [Server](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.3-server.txt) | 46 | 0 | 1 | C-SRV-8 (no `per_request` capability) |
