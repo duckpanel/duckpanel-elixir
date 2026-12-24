@@ -221,6 +221,7 @@ defmodule Duckpanel.DeviceTest do
     assert :sys.get_state(c).screen == "Home"
     Duckpanel.opt_out(c)
     Duckpanel.screen(c, "Settings")
+    assert %{screen: "Settings", trail: []} = :sys.get_state(c)
     Duckpanel.opt_in(c)
     assert %{screen: "Settings", trail: []} = :sys.get_state(c)
   end
