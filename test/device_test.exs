@@ -30,7 +30,12 @@ defmodule Duckpanel.DeviceTest do
       File.rm_rf!(dir)
     end)
 
-    %{client: client, clock: clock, advance: fn ms -> Agent.update(clock, &(&1 + ms)) end}
+    %{
+      port: port,
+      client: client,
+      clock: clock,
+      advance: fn ms -> Agent.update(clock, &(&1 + ms)) end
+    }
   end
 
   test "track refuses SDK events and leaves user updates available", %{client: client} do
@@ -224,6 +229,134 @@ defmodule Duckpanel.DeviceTest do
     assert %{screen: "Settings", trail: []} = :sys.get_state(c)
     Duckpanel.opt_in(c)
     assert %{screen: "Settings", trail: []} = :sys.get_state(c)
+  end
+
+  @defaults %{
+    app_start: true,
+    screen_load: true,
+    web_vitals: true,
+    hangs: true,
+    frames: true,
+    network: true
+  }
+
+  defp performance_client(%{tmp_dir: dir, port: port}, opts) do
+    owner = self()
+
+    {:ok, pid} =
+      Duckpanel.start_link(
+        [
+          name: :performance_device,
+          project_key: "abc",
+          endpoint: "http://127.0.0.1:#{port}/",
+          storage_directory: dir,
+          logger: &send(owner, &1)
+        ] ++ opts
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    pid
+  end
+
+  test "performance defaults and overrides", ctx do
+    for opts <- [
+          [],
+          [performance: nil],
+          [performance: %{frames: false}],
+          [performance: %{"frames" => false}],
+          [performance: [frames: false]]
+        ] do
+      pid = performance_client(ctx, opts)
+      state = :sys.get_state(pid)
+      assert state.performance == %{@defaults | frames: is_nil(opts[:performance])}
+      assert state.performance_sample_rate == 1
+      refute_received "duckpanel: " <> _
+      GenServer.stop(pid)
+    end
+  end
+
+  test "invalid performance resets all switches", ctx do
+    for value <- [
+          "x",
+          %{frames: "no"},
+          %{bogus: true, frames: false},
+          [:frames],
+          %URI{},
+          [{:frames, false} | :bad]
+        ] do
+      pid = performance_client(ctx, performance: value)
+      assert_received "duckpanel: invalid performance, using defaults"
+      assert :sys.get_state(pid).performance == @defaults
+      GenServer.stop(pid)
+    end
+  end
+
+  test "performance sample rate validation", ctx do
+    invalid = "duckpanel: invalid performance_sample_rate, using 1"
+    clamped = "duckpanel: performance_sample_rate clamped to 0–1"
+
+    for {value, expected, warning} <- [
+          {1.5, 1, clamped},
+          {-1, 0, clamped},
+          {"x", 1, invalid},
+          {true, 1, invalid},
+          {nil, 1, invalid},
+          {0.25, 0.25, nil},
+          {0, 0, nil}
+        ] do
+      pid = performance_client(ctx, performance_sample_rate: value)
+      if warning, do: assert_received(^warning)
+      refute_received "duckpanel: " <> _
+      assert :sys.get_state(pid).performance_sample_rate == expected
+      GenServer.stop(pid)
+    end
+  end
+
+  test "sample survives restart and identity and consent changes", ctx do
+    pid = performance_client(ctx, [])
+    %{sample: sample, path: path} = :sys.get_state(pid)
+    assert is_float(sample) and sample >= 0 and sample < 1
+    assert :json.decode(File.read!(path))["sample"] == sample
+    GenServer.stop(pid)
+    pid = performance_client(ctx, [])
+    assert :sys.get_state(pid).sample == sample
+
+    for action <- [:reset, :opt_out, :opt_in] do
+      apply(Duckpanel, action, [pid])
+      assert :sys.get_state(pid).sample == sample
+    end
+  end
+
+  test "missing and invalid samples are replaced without losing queued events", ctx do
+    path =
+      Duckpanel.Storage.path(
+        name: :performance_device,
+        project_key: "abc",
+        storage_directory: ctx.tmp_dir
+      )
+
+    event = %{"event" => "opened", "props" => %{}, "distinct_id" => "id", "time" => 1}
+
+    for extra <- [
+          %{},
+          %{"sample" => "x"},
+          %{"sample" => 2},
+          %{"sample" => 1.0},
+          %{"sample" => -0.1},
+          %{"sample" => 0}
+        ] do
+      File.write!(
+        path,
+        :json.encode(Map.merge(extra, %{events: [event], batches: [], dropped: 0}))
+      )
+
+      pid = performance_client(ctx, [])
+      assert :sys.get_state(pid).events == [event]
+      sample = :json.decode(File.read!(path))["sample"]
+      assert is_float(sample) and sample >= 0 and sample < 1
+      Duckpanel.opt_out(pid)
+      GenServer.stop(pid)
+    end
   end
 end
 

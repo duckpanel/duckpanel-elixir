@@ -32,6 +32,10 @@ defmodule Duckpanel.Client do
     s =
       Map.merge(saved, %{
         path: path,
+        performance: performance(opts[:performance], logger),
+        performance_sample_rate:
+          sample_rate(Keyword.get(opts, :performance_sample_rate, 1), logger),
+        sample: saved[:sample] || :rand.uniform(),
         logger: logger,
         url: String.to_charlist(endpoint <> Wire.path(key)),
         request_timeout: timeout,
@@ -70,6 +74,43 @@ defmodule Duckpanel.Client do
     s = if out, do: discard(s), else: Storage.replay(s)
     {:ok, s |> Storage.save() |> pump()}
   end
+
+  @defaults Map.new(~w(app_start screen_load web_vitals hangs frames network)a, &{&1, true})
+  @keys Map.new(Map.keys(@defaults), &{Atom.to_string(&1), &1})
+
+  defp performance(nil, _), do: @defaults
+
+  defp performance(options, logger) when is_map(options),
+    do: performance(Map.to_list(options), logger)
+
+  defp performance(options, logger), do: performance(options, logger, @defaults)
+
+  defp performance([], _, acc), do: acc
+
+  defp performance([{key, value} | rest], logger, acc)
+       when is_boolean(value) and is_map_key(@defaults, key),
+       do: performance(rest, logger, Map.put(acc, key, value))
+
+  defp performance([{key, value} | rest], logger, acc)
+       when is_boolean(value) and is_map_key(@keys, key),
+       do: performance(rest, logger, Map.put(acc, @keys[key], value))
+
+  defp performance(_, logger, _) do
+    Duckpanel.warn(logger, "invalid performance, using defaults")
+    @defaults
+  end
+
+  defp sample_rate(rate, logger) when not is_number(rate) do
+    Duckpanel.warn(logger, "invalid performance_sample_rate, using 1")
+    1
+  end
+
+  defp sample_rate(rate, logger) when rate < 0 or rate > 1 do
+    Duckpanel.warn(logger, "performance_sample_rate clamped to 0–1")
+    rate |> max(0) |> min(1)
+  end
+
+  defp sample_rate(rate, _), do: rate
 
   defp opted_out?(choice, _) when is_boolean(choice), do: choice
   defp opted_out?(_, opts), do: opts[:opt_out_by_default] == true

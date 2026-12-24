@@ -56,6 +56,7 @@ defmodule Duckpanel.Storage do
         do: true = is_binary(saved[k]) and saved[k] != ""
 
     %{
+      sample: valid_sample(saved["sample"]),
       sequence: sequence,
       choice: choice,
       super: super,
@@ -66,6 +67,9 @@ defmodule Duckpanel.Storage do
       dropped: d
     }
   end
+
+  defp valid_sample(value) when is_float(value) and value >= 0 and value < 1, do: value
+  defp valid_sample(_), do: nil
 
   defp restore(%{"body" => body, "attempts" => n}) when is_integer(n) and n >= 0 do
     %{"batch_id" => id, "events" => events} = :json.decode(body)
@@ -169,7 +173,17 @@ defmodule Duckpanel.Storage do
 
     data =
       Wire.encode(
-        Map.take(s, [:sequence, :events, :batches, :dropped, :choice, :super, :anon, :distinct_id])
+        Map.take(s, [
+          :sample,
+          :sequence,
+          :events,
+          :batches,
+          :dropped,
+          :choice,
+          :super,
+          :anon,
+          :distinct_id
+        ])
       )
 
     with :ok <- File.mkdir_p(Path.dirname(s.path)),
