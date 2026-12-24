@@ -19,6 +19,111 @@ defmodule Duckpanel.ServerClientTest do
 
   defp events(s), do: :sys.get_state(s).events
 
+  test "default timer clock never decreases", %{opts: o} do
+    s = start_supervised!({S, o})
+    first = S.time(s, "u", "job").start
+    assert is_number(first)
+    assert S.time(s, "u", "job").start >= first
+  end
+
+  describe "timers" do
+    setup %{opts: o} do
+      clock = start_supervised!({Agent, fn -> 0 end})
+
+      s =
+        start_supervised!(
+          {S, [clock: fn -> Agent.get(clock, & &1) end, default_props: %{default: 1}] ++ o}
+        )
+
+      %{s: s, clock: clock}
+    end
+
+    test "send only automatic and caller props once", %{s: s, clock: clock} do
+      t = S.time(s, "u-9", "job")
+      Agent.update(clock, fn _ -> 40 end)
+      S.time_end(t, %{ok: true})
+      S.time_end(t)
+      assert_received "duckpanel: timer already ended"
+      assert [%{"event" => "$timing", "distinct_id" => "u-9", "props" => props}] = events(s)
+
+      assert props == %{
+               "$platform" => "server",
+               "$runtime" => "elixir",
+               "$runtime_version" => System.version(),
+               "ok" => true,
+               "$name" => "job",
+               "$duration_ms" => 40
+             }
+    end
+
+    test "use bound or explicit IDs without context props", %{s: s} do
+      c = S.context(s, "bound", %{ctx: 1})
+      S.time_end(S.time(c, "job"))
+      S.time_end(S.time(c, "other", "$error"))
+      assert Enum.map(events(s), & &1["distinct_id"]) == ~w(bound other)
+      for e <- events(s), do: refute(Map.has_key?(e["props"], "ctx"))
+    end
+
+    test "concurrent ends send once", %{s: s} do
+      t = S.time(s, "u", "job")
+      Task.await_many(for _ <- 1..2, do: Task.async(fn -> S.time_end(t) end))
+      assert_received "duckpanel: timer already ended"
+      assert [_] = events(s)
+    end
+
+    test "bad props consume the handle", %{s: s} do
+      for props <- [%{"$x" => 1}, %{"$x": 1}, %{x: String.duplicate("a", 8193)}, [], %URI{}] do
+        t = S.time(s, "u", "job")
+        S.time_end(t, props)
+        assert_received "duckpanel: " <> _
+        S.time_end(t)
+        assert_received "duckpanel: timer already ended"
+        refute_received "duckpanel: " <> _
+      end
+
+      assert events(s) == []
+    end
+
+    test "round half up and accept exactly one day", %{s: s, clock: clock} do
+      for ms <- [1.4, 2.5, 86_400_000, 86_400_001, -1] do
+        Agent.update(clock, fn _ -> 0 end)
+        t = S.time(s, "u", "job")
+        Agent.update(clock, fn _ -> ms end)
+        S.time_end(t)
+        if ms < 0 or ms > 86_400_000, do: assert_received("duckpanel: " <> _)
+        refute_received "duckpanel: " <> _
+      end
+
+      assert Enum.map(events(s), & &1["props"]["$duration_ms"]) == [1, 3, 86_400_000]
+    end
+
+    test "refused starts warn once and return inert timers", %{s: s} do
+      for id <- ["", 4, nil, <<255>>], do: refused(S.time(s, id, "job"))
+      for name <- ["", String.duplicate("a", 256), <<255>>], do: refused(S.time(s, "u", name))
+      assert events(s) == []
+      t = S.time(s, "u", "job")
+      S.shutdown(s)
+      S.time_end(t)
+      assert_received "duckpanel: server client shut down"
+      refused(S.time(s, "u", "job"))
+
+      assert ExUnit.CaptureIO.capture_io(:stderr, fn ->
+               inert(S.time(:missing_server, "u", "job"))
+             end) == "duckpanel: missing server client\n"
+    end
+  end
+
+  defp refused(t) do
+    assert_received "duckpanel: " <> _
+    inert(t)
+    refute_received "duckpanel: " <> _
+  end
+
+  defp inert(t) do
+    assert %{__struct__: S.Timer, done: nil} = t
+    assert :ok = S.time_end(t)
+  end
+
   test "server and context reject reserved events once per call", %{opts: o} do
     s = start_supervised!({S, o})
     c = S.context(s, "a")

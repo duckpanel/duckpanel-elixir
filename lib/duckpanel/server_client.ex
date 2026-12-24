@@ -4,6 +4,11 @@ defmodule Duckpanel.ServerClient do
   alias Duckpanel.{CrashHook, Delivery, Queue, Report, Validation, Wire}
   defstruct [:server, :id, :props]
 
+  defmodule Timer do
+    @moduledoc false
+    defstruct [:server, :id, :name, :start, :done, :logger]
+  end
+
   @excluded ~w($session_id $os $os_version $locale $screen $device $device_id $device_model $manufacturer $browser $browser_version $screen_width $screen_height)
 
   def child_spec(opts),
@@ -25,6 +30,33 @@ defmodule Duckpanel.ServerClient do
   end
 
   def context(server, id, props \\ %{}), do: %__MODULE__{server: server, id: id, props: props}
+
+  def time(%__MODULE__{} = c, name), do: time(c, c.id, name)
+
+  def time(server, id, name) do
+    case call(server, {:time, id, name}) do
+      %Timer{} = timer -> timer
+      _ -> %Timer{}
+    end
+  rescue
+    _ ->
+      Duckpanel.warn(nil, "missing server client")
+      %Timer{}
+  end
+
+  def time_end(timer, props \\ %{})
+  def time_end(%Timer{done: nil}, _), do: :ok
+
+  def time_end(%Timer{} = timer, props) do
+    case :atomics.compare_exchange(timer.done, 1, 0, 1) do
+      :ok -> call(timer.server, {:time_end, timer, props})
+      _ -> Duckpanel.warn(timer.logger, "timer already ended")
+    end
+  rescue
+    _ -> Duckpanel.warn(timer.logger, "invalid timer")
+  end
+
+  def time_end(_, _), do: Duckpanel.warn(nil, "invalid timer")
 
   def track(c, event), do: track(c, bound(c), event, %{}, [])
 
@@ -125,6 +157,7 @@ defmodule Duckpanel.ServerClient do
 
     s = %{
       logger: o[:logger],
+      clock: Keyword.get(o, :clock, fn -> System.monotonic_time(:microsecond) / 1000 end),
       url: String.to_charlist(endpoint <> Wire.path(key)),
       request_timeout: timeout,
       flush_interval: interval,
@@ -178,10 +211,64 @@ defmodule Duckpanel.ServerClient do
   def handle_call(:flush, from, s),
     do: {:noreply, flush_pending(%{s | waiters: [from | s.waiters]})}
 
+  def handle_call({:time, id, name}, _, s) do
+    timer =
+      cond do
+        not valid_id?(id) ->
+          Duckpanel.warn(s.logger, "invalid distinct_id")
+
+        not is_binary(name) or not String.valid?(name) or
+            length(String.codepoints(name)) not in 1..255 ->
+          Duckpanel.warn(s.logger, "invalid timer name")
+
+        true ->
+          %Timer{
+            server: self(),
+            id: id,
+            name: name,
+            start: s.clock.(),
+            done: :atomics.new(1, []),
+            logger: s.logger
+          }
+      end
+
+    {:reply, timer, s}
+  catch
+    _, _ -> {:reply, Duckpanel.warn(s.logger, "invalid timer clock"), s}
+  end
+
+  def handle_call({:time_end, timer, props}, _, s), do: {:reply, :ok, timing(s, timer, props)}
+
   def handle_call({id, scope, msg}, _, s), do: {:reply, :ok, record(s, id, scope, msg)}
 
+  defp valid_id?(id), do: is_binary(id) and id != "" and String.valid?(id)
+
+  defp timing(s, timer, props) do
+    ms = floor(s.clock.() - timer.start + 0.5)
+
+    with true <- ms in 0..86_400_000,
+         :ok <- Validation.track("$timing", props),
+         caller = normalize(props),
+         false <- Enum.any?(Map.keys(caller), &String.starts_with?(&1, "$")),
+         merged =
+           s.auto
+           |> Map.merge(caller)
+           |> Map.put("$name", timer.name)
+           |> Map.put("$duration_ms", ms),
+         :ok <- Validation.track("$timing", merged) do
+      {:ok, next} = enqueue(s, timer.id, "$timing", merged, [], now())
+      next
+    else
+      false -> warn(s, "invalid timer duration")
+      true -> warn(s, "reserved timer property")
+      {:error, reason} -> warn(s, reason)
+    end
+  catch
+    _, _ -> warn(s, "invalid timing")
+  end
+
   defp record(s, id, scope, msg) do
-    with true <- is_binary(id) and id != "" and String.valid?(id),
+    with true <- valid_id?(id),
          :ok <- Validation.track("context", scope),
          base = s.super |> Map.merge(s.auto) |> Map.merge(normalize(scope)) |> Map.drop(@excluded),
          {:ok, next} <- prepare(s, id, base, msg) do
