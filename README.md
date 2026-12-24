@@ -143,6 +143,11 @@ Manual capture saves accepted reports before returning. Reports set
 Stack frames include a 1-based line number when available. The BEAM
 provides no column number.
 
+The SDK sends the error message exactly as `Exception.message/1` returns
+it. To scrub it, pass a `before_send` function when starting either client.
+It receives the report map and returns it with `"$error_message"` replaced,
+or `nil` to drop the report.
+
 Automatic capture is off by default. Pass `capture_errors: true` at init to
 report crashed processes with `$handled` set to false. Normal and shutdown
 exits, including supervisor stops, are ignored. Logger output is unchanged.
