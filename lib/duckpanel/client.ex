@@ -72,7 +72,13 @@ defmodule Duckpanel.Client do
 
     Process.send_after(self(), :tick, s.flush_interval)
     s = if out, do: discard(s), else: Storage.replay(s)
-    {:ok, s |> Storage.save() |> pump()}
+    {:ok, s |> Storage.save() |> pump(), {:continue, :subscribe}}
+  end
+
+  @impl true
+  def handle_continue(:subscribe, s) do
+    if s.error_opts[:capture_errors] === true, do: Duckpanel.CrashHook.subscribe()
+    {:noreply, s}
   end
 
   @defaults Map.new(~w(app_start screen_load web_vitals hangs frames network)a, &{&1, true})
@@ -255,10 +261,10 @@ defmodule Duckpanel.Client do
     |> pump()
   end
 
-  defp capture(s, error, stack, context, time) do
+  defp capture(s, error, stack, context, time, handled \\ true) do
     session = session_id(s, time)
 
-    case Duckpanel.Report.prepare(s, error, stack, context, session) do
+    case Duckpanel.Report.prepare(Map.put(s, :handled, handled), error, stack, context, session) do
       {:drop, limits} ->
         %{s | limits: limits}
 
@@ -333,6 +339,9 @@ defmodule Duckpanel.Client do
 
   defp flush(s), do: s |> Queue.build() |> Storage.save() |> pump()
   @impl true
+  def handle_info({:crash, error, stack}, %{out: false} = s),
+    do: {:noreply, capture(s, error, stack, %{}, System.system_time(:millisecond), false)}
+
   def handle_info({:timeout, ref, :save}, %{save_timer: ref} = s),
     do: {:noreply, Storage.save(s)}
 
