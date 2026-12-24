@@ -5,7 +5,6 @@ defmodule Duckpanel.Report do
   def prepare(s, error, stack, context, session)
       when is_list(stack) and is_non_struct_map(context) do
     opts = s.error_opts
-    contract_1_3 = Map.get(s, :contract_1_3, false)
 
     report =
       %{
@@ -15,10 +14,10 @@ defmodule Duckpanel.Report do
         "$fatal" => not Map.get(s, :handled, true),
         "$repeats" => 0,
         "$environment" => to_string(Keyword.get(opts, :environment, "production")),
-        "$frames" => frames(stack, contract_1_3),
+        "$mechanism" => "exception",
+        "$frames" => frames(stack),
         "$trail" => s.trail
       }
-      |> optional("$mechanism", if(contract_1_3, do: "exception"))
       |> optional("$context", context)
       |> optional("$release", opts[:release])
       |> optional("$debug_id", opts[:debug_id])
@@ -59,16 +58,16 @@ defmodule Duckpanel.Report do
     end
   end
 
-  defp frames(stack, contract_1_3) do
+  defp frames(stack) do
     stack
     |> Enum.reject(fn entry ->
       elem(entry, 0) in [Duckpanel, Duckpanel.Client, Duckpanel.ServerClient, Duckpanel.Report]
     end)
     |> Enum.take(100)
-    |> Enum.map(&frame(&1, contract_1_3))
+    |> Enum.map(&frame/1)
   end
 
-  defp frame({m, f, args, loc}, contract_1_3) do
+  defp frame({m, f, args, loc}) do
     file = to_string(loc[:file] || "")
     arity = if is_list(args), do: length(args), else: args
 
@@ -78,27 +77,22 @@ defmodule Duckpanel.Report do
       "in_app" =>
         file != "" and not String.starts_with?(file, ["deps/", "lib/elixir/", "lib/stdlib/"])
     }
-    |> position(loc, contract_1_3)
+    |> position(loc)
   end
 
-  defp frame({fun, args, loc}, contract_1_3) when is_function(fun),
+  defp frame({fun, args, loc}) when is_function(fun),
     do:
       frame(
-        {Function.info(fun, :module) |> elem(1), Function.info(fun, :name) |> elem(1), args, loc},
-        contract_1_3
+        {Function.info(fun, :module) |> elem(1), Function.info(fun, :name) |> elem(1), args, loc}
       )
 
-  defp frame({m, f, a}, contract_1_3), do: frame({m, f, a, []}, contract_1_3)
+  defp frame({m, f, a}), do: frame({m, f, a, []})
 
-  defp position(frame, loc, true) do
+  defp position(frame, loc) do
     case loc[:line] do
       line when is_integer(line) and line >= 1 -> Map.put(frame, "line", line)
       _ -> frame
     end
-  end
-
-  defp position(frame, loc, false) do
-    Map.merge(frame, %{"line" => loc[:line] || 0, "column" => max((loc[:column] || 1) - 1, 0)})
   end
 
   defp cap(r) do

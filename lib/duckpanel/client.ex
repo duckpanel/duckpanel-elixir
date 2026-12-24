@@ -108,9 +108,11 @@ defmodule Duckpanel.Client do
   end
 
   defp update({:track, name, props, opts, time}, s) do
-    if Keyword.keyword?(opts),
-      do: enqueue(s, name, props, opts, time, s.distinct_id),
-      else: invalid(s, "invalid options")
+    cond do
+      Validation.reserved?(name) -> invalid(s, "#{name} is reserved")
+      not Keyword.keyword?(opts) -> invalid(s, "invalid options")
+      true -> enqueue(s, name, props, opts, time, s.distinct_id)
+    end
   end
 
   defp update(_, s), do: invalid(s, "invalid user update")
