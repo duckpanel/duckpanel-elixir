@@ -182,6 +182,34 @@ defmodule Duckpanel.ServerClientTest do
     def handle_cast(:fail, _), do: raise("server failure")
   end
 
+  test "manual reports include the exception mechanism and source line", %{opts: o} do
+    owner = self()
+    s = start_supervised!({S, [before_send: &send(owner, &1)] ++ o})
+    line = __ENV__.line + 1
+    stack = [{__MODULE__, :example, 0, [file: __ENV__.file, line: line]}]
+    S.capture_error(s, RuntimeError.exception("manual"), stacktrace: stack)
+    assert_receive report
+    assert report["$mechanism"] == "exception"
+    frame = Enum.find(report["$frames"], & &1["in_app"])
+    assert frame["line"] == line
+    refute Map.has_key?(frame, "column")
+  end
+
+  test "BIF frames omit unknown positions", %{opts: o} do
+    owner = self()
+    s = start_supervised!({S, [before_send: &send(owner, &1)] ++ o})
+
+    try do
+      String.to_integer("x")
+    rescue
+      error in ArgumentError -> S.capture_error(s, error, stacktrace: __STACKTRACE__)
+    end
+
+    assert_receive %{"$frames" => [frame | _]}
+    refute Map.has_key?(frame, "line")
+    refute Map.has_key?(frame, "column")
+  end
+
   @tag capture_log: true
   test "anonymous errors and opt-in crash capture", %{opts: o} do
     owner = self()
@@ -204,7 +232,8 @@ defmodule Duckpanel.ServerClientTest do
     assert_receive %{"$handled" => true}
     {pid, ref} = spawn_monitor(fn -> raise "automatic" end)
     assert_receive {:DOWN, ^ref, :process, ^pid, {%RuntimeError{}, _}}
-    assert_receive %{"$handled" => false, "$error_message" => "automatic"}, 2000
+    assert_receive %{"$handled" => false, "$error_message" => "automatic"} = report, 2000
+    assert report["$mechanism"] == "exception"
     Task.start(fn -> raise "task failure" end)
     assert_receive %{"$handled" => false, "$error_message" => "task failure"}, 2000
     {:ok, pid} = GenServer.start(FailingServer, nil)

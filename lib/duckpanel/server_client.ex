@@ -215,7 +215,12 @@ defmodule Duckpanel.ServerClient do
 
   defp prepare(s, id, base, {:error, error, stack, data, handled}) do
     scoped =
-      Map.merge(s, %{super: base, auto: Map.take(base, Map.keys(s.auto)), handled: handled})
+      Map.merge(s, %{
+        super: base,
+        auto: Map.take(base, Map.keys(s.auto)),
+        handled: handled,
+        contract_1_3: true
+      })
 
     case Report.prepare(scoped, error, stack, data, nil) do
       {:drop, limits} ->
