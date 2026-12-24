@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Server `time/2` and `time/3` return timer handles for `time_end/2`.
+- Server `track` refuses reserved performance event names.
+- Server error reports include `$mechanism` and omit line or column numbers the runtime does not provide. The BEAM records no column.
+- Tests now verify that server crash capture never reports normal or shutdown exits.
+
 ## 0.1.0 (2026-12-21)
 
 - Both device and server clients support contract 1.2. They use the hosted endpoint by default and reject invalid explicit endpoints without sending data.

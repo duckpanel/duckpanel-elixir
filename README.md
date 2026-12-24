@@ -162,6 +162,26 @@ Events include `$platform` ("server"), `$runtime` ("elixir") and
 order — `default_props`, automatic properties, context properties, caller
 properties.
 
+Server `track` refuses the reserved names `$error`, `$timing`, `$app_start`,
+`$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats`.
+
+### Timings
+
+```elixir
+timer = Duckpanel.ServerClient.time(MyApp.Analytics, user_id, "import")
+n = import_rows()
+Duckpanel.ServerClient.time_end(timer, %{rows: n})
+```
+
+`ServerClient.time(ctx, name)` uses the context handle's bound ID.
+The client measures elapsed time on a monotonic clock and rounds to whole
+milliseconds, with halves rounded up. It warns and drops timings over
+24 hours. Ending a timer twice warns and sends nothing the second time.
+
+Timings include only automatic properties and those you pass to `time_end`.
+Default and context properties are omitted. The client refuses property
+keys that start with `$`.
+
 ### Error reports
 
 An explicit `distinct_id` option takes precedence in `capture_error`.
@@ -171,9 +191,14 @@ literal `$server` across SDKs. The client never generates or stores that
 ID as user identity. A present but invalid ID triggers a warning and
 drops the report.
 
+Server reports set `$mechanism` to `exception`. Stack frames include a
+1-based line number when the BEAM provides one. The BEAM records no
+column, so frames omit it.
+
 The environment defaults to `production`. Automatic crash reporting is
-off by default. Set `capture_errors: true` on the child to enable it
-alongside existing Logger handlers without changing crash behaviour.
+off by default. Set `capture_errors: true` on the child to enable it.
+Normal and shutdown exits, including a supervisor stopping a process,
+are never reported. Existing Logger handlers still receive every event.
 
 ### Shutdown and storage
 
@@ -195,9 +220,9 @@ before sending. The client creates no sessions and adds no `$session_id`,
 
 ## Conformance
 
-Meets duckpanel contract 1.2.
+The device client meets contract 1.2; the server client meets contract 1.3 (checked against the untagged 1.3 suite).
 
 | Conformance report | PASS | FAIL | SKIP | Skipped rules |
 | --- | ---: | ---: | ---: | --- |
 | [Device](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.2.txt) | 52 | 0 | 3 | C-PLAT-5, C-PLAT-8, C-PLAT-9 |
-| [Server](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.2-server.txt) | 41 | 0 | 1 | C-SRV-8 (no `per_request` capability) |
+| [Server](https://github.com/duckpanel/duckpanel-elixir/blob/main/docs/conformance/contract-1.3-server.txt) | 46 | 0 | 1 | C-SRV-8 (no `per_request` capability) |

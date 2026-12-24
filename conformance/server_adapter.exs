@@ -11,7 +11,7 @@ defmodule Duckpanel.ServerAdapter do
       hello: %{
         sdk: Duckpanel.sdk_name(),
         version: Duckpanel.version(),
-        contract: "1.2",
+        contract: "1.3",
         capabilities: ~w(server context signals gzip exceptions instances await_flush),
         skips: %{}
       }
@@ -27,13 +27,6 @@ defmodule Duckpanel.ServerAdapter do
 
   defp write(message), do: IO.puts(IO.iodata_to_binary(:json.encode(message)))
 
-  defp reply(id, "context", a, handles) do
-    handle = Integer.to_string(map_size(handles))
-    client = ServerClient.context(ServerClient, a["distinct_id"], Map.get(a, "props", %{}))
-    write(%{id: id, ok: true, value: handle})
-    Map.put(handles, handle, client)
-  end
-
   defp reply(id, cmd, a, handles) do
     client =
       case a["context"] do
@@ -42,15 +35,25 @@ defmodule Duckpanel.ServerAdapter do
       end
 
     bound = if is_struct(client, ServerClient), do: client.id
-    result = execute(cmd, a, client, Map.get(a, "distinct_id", bound))
 
-    write(%{
-      id: id,
-      ok: true,
-      value: if(cmd in ["ttl_days", "endpoint"], do: result, else: :null)
-    })
+    result =
+      case cmd do
+        "time_end" ->
+          ServerClient.time_end(Map.fetch!(handles, a["timer"]), Map.get(a, "props", %{}))
 
-    handles
+        _ ->
+          execute(cmd, a, client, Map.get(a, "distinct_id", bound))
+      end
+
+    if cmd in ["context", "time"] do
+      handle = Integer.to_string(map_size(handles))
+      write(%{id: id, ok: true, value: handle})
+      Map.put(handles, handle, result)
+    else
+      value = if cmd in ["ttl_days", "endpoint"], do: result, else: :null
+      write(%{id: id, ok: true, value: value})
+      handles
+    end
   rescue
     e ->
       write(%{id: id, ok: false, error: Exception.message(e)})
@@ -76,6 +79,7 @@ defmodule Duckpanel.ServerAdapter do
     opts =
       [
         name: ServerClient,
+        clock: fn -> :persistent_term.get({__MODULE__, :now}, 0) end,
         key: a["key"],
         endpoint: endpoint(a["options"] || %{})
       ] ++ options(a)
@@ -87,6 +91,19 @@ defmodule Duckpanel.ServerAdapter do
       {:error, reason} -> raise "init failed: #{inspect(reason)}"
     end
   end
+
+  defp execute("clock", a, _, _) do
+    key = {__MODULE__, :now}
+    :persistent_term.put(key, :persistent_term.get(key, 0) + a["advance_ms"])
+  end
+
+  defp execute("context", a, _, _),
+    do: ServerClient.context(ServerClient, a["distinct_id"], Map.get(a, "props", %{}))
+
+  defp execute("time", a, %ServerClient{} = c, _) when not is_map_key(a, "distinct_id"),
+    do: ServerClient.time(c, a["name"])
+
+  defp execute("time", a, c, id), do: ServerClient.time(c, id, a["name"])
 
   defp execute("track", a, c, id),
     do: ServerClient.track(c, id, a["event"], Map.get(a, "props", %{}), options(a))
