@@ -200,12 +200,14 @@ defmodule Duckpanel.ServerClient do
   end
 
   defp prepare(s, id, base, {:event, name, props, opts}) do
-    with :ok <- Validation.track(name, props),
+    with false <- Validation.reserved?(name),
+         :ok <- Validation.track(name, props),
          merged = Map.drop(Map.merge(base, normalize(props)), @excluded),
          :ok <- Validation.track(name, merged),
          true <- Keyword.keyword?(opts) and is_integer(Keyword.get(opts, :time, 0)) do
       enqueue(s, id, name, merged, opts, Keyword.get(opts, :time, now()))
     else
+      true -> {:error, "#{name} is reserved"}
       false -> {:error, "invalid options"}
       error -> error
     end

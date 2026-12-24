@@ -2,6 +2,10 @@ defmodule Duckpanel.Validation do
   @moduledoc false
   alias Duckpanel.Wire
 
+  def reserved?(name),
+    do:
+      name in ~w($error $timing $app_start $screen_load $web_vitals $hang $frame_stats $network_stats)
+
   def track("$error", _), do: {:error, "duckpanel: $error is reserved for error capture"}
 
   def track(name, props) do

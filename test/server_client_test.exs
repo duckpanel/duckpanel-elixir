@@ -19,6 +19,31 @@ defmodule Duckpanel.ServerClientTest do
 
   defp events(s), do: :sys.get_state(s).events
 
+  test "server and context reject reserved events once per call", %{opts: o} do
+    s = start_supervised!({S, o})
+    c = S.context(s, "a")
+
+    names =
+      ~w($timing $error $app_start $screen_load $web_vitals $hang $frame_stats $network_stats)
+
+    for name <- names do
+      warning = "duckpanel: #{name} is reserved"
+      S.track(s, "a", name)
+      assert_received ^warning
+      refute_received "duckpanel: " <> _
+      S.track(c, name)
+      assert_received ^warning
+      refute_received "duckpanel: " <> _
+    end
+
+    assert events(s) == []
+    S.track(s, "a", "buy")
+    S.set_user_properties(c, %{x: 1})
+    S.set_once(c, %{x: 1})
+    S.increment(c, "n", 2)
+    assert Enum.map(events(s), & &1["event"]) == ~w(buy $set $set_once $add)
+  end
+
   test "isolated contexts and merge order", %{opts: o} do
     s = start_supervised!({S, [{:default_props, %{"$runtime" => "bad", x: 0, y: 0}} | o]})
 
