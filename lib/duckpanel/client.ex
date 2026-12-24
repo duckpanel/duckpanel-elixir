@@ -2,7 +2,7 @@ defmodule Duckpanel.Client do
   @moduledoc false
   use GenServer, restart: :temporary, shutdown: :infinity
   import Duckpanel.Delivery
-  alias Duckpanel.{Queue, Storage, Validation, Wire}
+  alias Duckpanel.{Queue, Storage, Timing, Validation, Wire}
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
@@ -39,6 +39,8 @@ defmodule Duckpanel.Client do
         flush_interval: clamp(opts, :flush_interval, 10_000, 1000, 600_000),
         max_queued_events: clamp(opts, :max_queued_events, 10_000, 100, 100_000),
         flight: nil,
+        clock: Timing.clock(opts),
+        timers: %{},
         save_timer: nil,
         waiters: [],
         distinct_id: saved[:distinct_id] || anon,
@@ -115,6 +117,35 @@ defmodule Duckpanel.Client do
     end
   end
 
+  defp update({:time, name, _}, s) do
+    cond do
+      Validation.track(name, %{}) != :ok ->
+        invalid(s, "invalid timer name")
+
+      Map.has_key?(s.timers, name) ->
+        invalid(s, "timer #{name} restarted")
+        put_in(s.timers[name], s.clock.())
+
+      map_size(s.timers) >= 100 ->
+        invalid(s, "too many timers")
+
+      true ->
+        put_in(s.timers[name], s.clock.())
+    end
+  catch
+    _, _ -> invalid(s, "invalid timer clock")
+  end
+
+  defp update({:time_end, name, props, time}, s) do
+    case Map.pop(s.timers, name) do
+      {nil, _} ->
+        invalid(s, "timer #{if is_binary(name), do: name, else: inspect(name)} not running")
+
+      {start, timers} ->
+        timing(%{s | timers: timers}, name, start, props, time)
+    end
+  end
+
   defp update(_, s), do: invalid(s, "invalid user update")
 
   defp invalid(s, msg) do
@@ -143,19 +174,42 @@ defmodule Duckpanel.Client do
       with_data = Map.put(crumb, "data", props)
       crumb = if byte_size(Wire.encode(with_data)) <= 2048, do: with_data, else: crumb
 
-      %{
-        s
-        | session_id: session,
-          last: time,
-          distinct_id: id,
-          trail: Enum.take(s.trail ++ [crumb], -100)
-      }
-      |> Queue.push(event)
-      |> Storage.append(event)
-      |> pump()
+      append_event(
+        %{s | trail: Enum.take(s.trail ++ [crumb], -100), distinct_id: id},
+        event,
+        session,
+        time
+      )
     else
       {:error, msg} -> invalid(s, msg)
     end
+  end
+
+  defp timing(s, name, start, props, time) do
+    session = session_id(s, time)
+
+    auto =
+      s.auto
+      |> Map.take(~w($platform $os $os_version $app_version))
+      |> Map.put("$session_id", session)
+
+    with ms when is_integer(ms) <- Timing.duration_ms(start, s.clock.()),
+         {:ok, merged} <- Timing.properties(auto, props, name, ms) do
+      event = Wire.event("$timing", time, s.distinct_id, merged, lifetime(s, "$timing", [], time))
+      append_event(s, event, session, time)
+    else
+      nil -> invalid(s, "invalid timer duration")
+      {:error, msg} -> invalid(s, msg)
+    end
+  catch
+    _, _ -> invalid(s, "invalid timing")
+  end
+
+  defp append_event(s, event, session, time) do
+    %{s | session_id: session, last: time}
+    |> Queue.push(event)
+    |> Storage.append(event)
+    |> pump()
   end
 
   defp capture(s, error, stack, context, time) do
@@ -178,7 +232,7 @@ defmodule Duckpanel.Client do
   end
 
   # Retain the monitor only. A late completion cannot match any discarded batch.
-  defp discard(s), do: %{s | events: [], batches: [], dropped: 0, trail: []}
+  defp discard(s), do: %{s | events: [], batches: [], dropped: 0, trail: [], timers: %{}}
 
   @impl true
   def handle_call({:submit, _}, _, %{out: true} = s), do: {:reply, :ok, s}

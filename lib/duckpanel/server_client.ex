@@ -1,7 +1,7 @@
 defmodule Duckpanel.ServerClient do
   @moduledoc "Supervised, memory-only analytics client for many users."
   use GenServer
-  alias Duckpanel.{CrashHook, Delivery, Queue, Report, Validation, Wire}
+  alias Duckpanel.{CrashHook, Delivery, Queue, Report, Timing, Validation, Wire}
   defstruct [:server, :id, :props]
 
   defmodule Timer do
@@ -157,7 +157,7 @@ defmodule Duckpanel.ServerClient do
 
     s = %{
       logger: o[:logger],
-      clock: Keyword.get(o, :clock, fn -> System.monotonic_time(:microsecond) / 1000 end),
+      clock: Timing.clock(o),
       url: String.to_charlist(endpoint <> Wire.path(key)),
       request_timeout: timeout,
       flush_interval: interval,
@@ -244,23 +244,12 @@ defmodule Duckpanel.ServerClient do
   defp valid_id?(id), do: is_binary(id) and id != "" and String.valid?(id)
 
   defp timing(s, timer, props) do
-    ms = floor(s.clock.() - timer.start + 0.5)
-
-    with true <- ms in 0..86_400_000,
-         :ok <- Validation.track("$timing", props),
-         caller = normalize(props),
-         false <- Enum.any?(Map.keys(caller), &String.starts_with?(&1, "$")),
-         merged =
-           s.auto
-           |> Map.merge(caller)
-           |> Map.put("$name", timer.name)
-           |> Map.put("$duration_ms", ms),
-         :ok <- Validation.track("$timing", merged) do
+    with ms when is_integer(ms) <- Timing.duration_ms(timer.start, s.clock.()),
+         {:ok, merged} <- Timing.properties(s.auto, props, timer.name, ms) do
       {:ok, next} = enqueue(s, timer.id, "$timing", merged, [], now())
       next
     else
-      false -> warn(s, "invalid timer duration")
-      true -> warn(s, "reserved timer property")
+      nil -> warn(s, "invalid timer duration")
       {:error, reason} -> warn(s, reason)
     end
   catch

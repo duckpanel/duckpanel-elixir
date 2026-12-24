@@ -63,6 +63,19 @@ defmodule Duckpanel do
     _, _ -> warn(nil, "cannot capture error")
   end
 
+  def time(name), do: time(__MODULE__, name)
+  def time(client, name), do: submit(client, {:time, name, System.system_time(:millisecond)})
+
+  def time_end(name), do: time_end(__MODULE__, name, %{})
+
+  def time_end(client, name) when is_pid(client) or is_atom(client),
+    do: time_end(client, name, %{})
+
+  def time_end(name, props), do: time_end(__MODULE__, name, props)
+
+  def time_end(client, name, props),
+    do: submit(client, {:time_end, name, props, System.system_time(:millisecond)})
+
   def track(event), do: track(__MODULE__, event, %{}, [])
 
   def track(client, event) when is_pid(client) or is_atom(client),
