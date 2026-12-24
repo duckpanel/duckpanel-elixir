@@ -294,7 +294,9 @@ defmodule Duckpanel.ServerClient do
       Map.merge(s, %{
         super: base,
         auto: Map.take(base, Map.keys(s.auto)),
-        handled: handled
+        handled: handled,
+        # A crashed process leaves the VM running.
+        fatal: false
       })
 
     case Report.prepare(scoped, error, stack, data, nil) do

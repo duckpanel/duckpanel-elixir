@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Server crash reports from `capture_errors: true` now send `$fatal: false`, because a crashed process leaves the VM running.
 - On the device client, `capture_errors: true` was accepted and ignored in 0.1.0; it now reports crashed processes, so an app that already passes it starts sending those errors after upgrading.
 - Device `time` and `time_end` measure named operations.
 - Device `screen` sets `$screen_name` on error reports. Use `route_name` to normalise paths.

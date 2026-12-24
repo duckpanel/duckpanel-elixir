@@ -301,6 +301,7 @@ defmodule Duckpanel.ServerClientTest do
     S.capture_error(s, RuntimeError.exception("manual"), stacktrace: stack)
     assert_receive report
     assert report["$mechanism"] == "exception"
+    assert report["$fatal"] == false
     frame = Enum.find(report["$frames"], & &1["in_app"])
     assert frame["line"] == line
     refute Map.has_key?(frame, "column")
@@ -412,6 +413,7 @@ defmodule Duckpanel.ServerClientTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, {%RuntimeError{}, _}}
     assert_receive %{"$handled" => false, "$error_message" => "automatic"} = report, 2000
     assert report["$mechanism"] == "exception"
+    assert report["$fatal"] == false
     Task.start(fn -> raise "task failure" end)
     assert_receive %{"$handled" => false, "$error_message" => "task failure"}, 2000
     {:ok, pid} = GenServer.start(FailingServer, nil)

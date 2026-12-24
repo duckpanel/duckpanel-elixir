@@ -11,7 +11,7 @@ defmodule Duckpanel.Report do
         "$error_type" => inspect(error.__struct__),
         "$error_message" => Exception.message(error),
         "$handled" => Map.get(s, :handled, true),
-        "$fatal" => not Map.get(s, :handled, true),
+        "$fatal" => Map.get(s, :fatal, not Map.get(s, :handled, true)),
         "$repeats" => 0,
         "$environment" => to_string(Keyword.get(opts, :environment, "production")),
         "$mechanism" => "exception",
