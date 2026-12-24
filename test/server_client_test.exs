@@ -176,9 +176,15 @@ defmodule Duckpanel.ServerClientTest do
   defmodule FailingServer do
     @moduledoc false
     use GenServer
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
     @impl true
-    def init(_), do: {:ok, nil}
+    def init(opts) do
+      if opts == :trap, do: Process.flag(:trap_exit, true)
+      {:ok, nil}
+    end
+
     @impl true
+    def handle_cast({:stop, reason}, state), do: {:stop, reason, state}
     def handle_cast(:fail, _), do: raise("server failure")
   end
 
@@ -208,6 +214,73 @@ defmodule Duckpanel.ServerClientTest do
     assert_receive %{"$frames" => [frame | _]}
     refute Map.has_key?(frame, "line")
     refute Map.has_key?(frame, "column")
+  end
+
+  defmodule LogHandler do
+    @moduledoc false
+    def log(event, %{config: owner}), do: send(owner, {:logged, event})
+  end
+
+  defp assert_exit(pid, reason, stop) do
+    ref = Process.monitor(pid)
+    stop.()
+    assert_receive {:DOWN, ^ref, :process, ^pid, ^reason}, 2000
+  end
+
+  @tag capture_log: true
+  test "requested exits leave crash capture and existing log handlers alone", %{opts: o} do
+    owner = self()
+    :ok = :logger.add_handler(LogHandler, LogHandler, %{config: owner})
+    on_exit(fn -> :logger.remove_handler(LogHandler) end)
+
+    before_send = fn report ->
+      send(owner, {:report, report})
+      report
+    end
+
+    client = start_supervised!({S, [capture_errors: true, before_send: before_send] ++ o})
+    # Wait for the subscription in handle_continue.
+    assert events(client) == []
+    hook = Process.whereis(Duckpanel.CrashHook)
+
+    for reason <- [:normal, :shutdown, {:shutdown, :done}] do
+      run = fn ->
+        receive do
+          :stop -> exit(reason)
+        end
+      end
+
+      pid = spawn(run)
+      assert_exit(pid, reason, fn -> send(pid, :stop) end)
+      {:ok, task} = Task.start(run)
+      assert_exit(task, reason, fn -> send(task, :stop) end)
+      {:ok, server} = GenServer.start(FailingServer, nil)
+      assert_exit(server, reason, fn -> GenServer.cast(server, {:stop, reason}) end)
+
+      # OTP normally suppresses these reports. Also exercise the filter if one arrives.
+      event = %{
+        msg: {:report, %{label: {:proc_lib, :crash}, report: [[error_info: {:exit, reason, []}]]}}
+      }
+
+      assert :ignore = Duckpanel.CrashHook.filter(event, hook)
+    end
+
+    {:ok, server} = GenServer.start(FailingServer, nil)
+    assert_exit(server, :shutdown, fn -> GenServer.stop(server, :shutdown) end)
+
+    for {shutdown, reason} <- [{5000, :shutdown}, {:brutal_kill, :killed}] do
+      child = Supervisor.child_spec({FailingServer, :trap}, shutdown: shutdown)
+      {:ok, sup} = Supervisor.start_link([child], strategy: :one_for_one)
+      [{_, pid, _, _}] = Supervisor.which_children(sup)
+      assert_exit(pid, reason, fn -> :ok = Supervisor.terminate_child(sup, child.id) end)
+      Supervisor.stop(sup)
+    end
+
+    refute_receive {:report, _}
+    {pid, ref} = spawn_monitor(fn -> raise "still live" end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, {%RuntimeError{}, _}}
+    assert_receive {:report, %{"$error_message" => "still live"}}, 2000
+    assert_receive {:logged, %{msg: {_, [^pid, {%RuntimeError{message: "still live"}, _}]}}}, 2000
   end
 
   @tag capture_log: true
