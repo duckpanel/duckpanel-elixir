@@ -271,7 +271,9 @@ defmodule Duckpanel.DeliveryTest do
     [a, b, c, d] = Enum.map(:sys.get_state(p).events, & &1["props"])
     assert a["tier"] == 2 and a["$app_version"] == "7"
     assert a["$os"] == a["$platform"] and a["$os"] in ~w(macos linux windows)
-    assert a["$session_id"] != "bad" and a == b and b != c
+    assert a["$session_start"] and not Map.has_key?(b, "$session_start") and c["$session_start"]
+    assert a["$session_id"] != "bad" and Map.delete(a, "$session_start") == b
+    assert b["$session_id"] != c["$session_id"]
     assert d["$os"] == "caller"
     Duckpanel.opt_in(p)
     assert :sys.get_state(p).trail == []
