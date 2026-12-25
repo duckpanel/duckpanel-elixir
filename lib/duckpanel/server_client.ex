@@ -324,9 +324,9 @@ defmodule Duckpanel.ServerClient do
          props = Validation.drop_reserved(props, s.logger),
          :ok <- Validation.track(name, props),
          merged = Map.drop(Map.merge(base, normalize(props)), @excluded),
-         :ok <- Validation.track(name, merged),
-         true <- Keyword.keyword?(opts) and is_integer(Keyword.get(opts, :time, 0)) do
-      merged = put_groups(merged, Keyword.get(opts, :groups), s)
+         true <- Keyword.keyword?(opts) and is_integer(Keyword.get(opts, :time, 0)),
+         merged = put_groups(merged, Keyword.get(opts, :groups), s),
+         :ok <- Validation.track(name, merged) do
       enqueue(s, id, name, merged, opts, Keyword.get(opts, :time, now()))
     else
       true -> {:error, "#{name} is reserved"}

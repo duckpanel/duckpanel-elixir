@@ -299,12 +299,14 @@ defmodule Duckpanel.Client do
   defp capture(s, error, stack, context, time, handled \\ true) do
     session = session_id(s, time)
 
-    case Duckpanel.Report.prepare(Map.put(s, :handled, handled), error, stack, context, session) do
+    auto = s.auto |> put_groups(s.groups) |> mark(s, session)
+    report = Map.put(%{s | auto: auto}, :handled, handled)
+
+    case Duckpanel.Report.prepare(report, error, stack, context, session) do
       {:drop, limits} ->
         %{s | limits: limits}
 
       {:send, props, limits} ->
-        props = props |> put_groups(s.groups) |> mark(s, session)
         event = Wire.event("$error", time, s.distinct_id, props, lifetime(s, "$error", [], time))
 
         %{s | limits: limits, last: time, session_id: session, marked: session}

@@ -41,6 +41,27 @@ defmodule Duckpanel.DeviceTest do
     }
   end
 
+  test "255 caller properties leave the session mark for the next event", %{client: c} do
+    Duckpanel.track(c, "full", Map.new(1..255, &{"p#{&1}", 1}))
+    assert_receive "duckpanel: more than 255 properties"
+    Duckpanel.track(c, "next")
+
+    assert [%{"event" => "next", "props" => %{"$session_start" => true}}] =
+             :sys.get_state(c).events
+  end
+
+  test "first error budgets groups and the session mark before super properties", %{client: c} do
+    Duckpanel.group(c, "company", "acme")
+    # Nine report fields and the session ID fill the remaining ten slots.
+    count = 255 - map_size(:sys.get_state(c).auto) - 10
+    Duckpanel.register(c, Map.new(1..count, &{"p#{&1}", 1}))
+    Duckpanel.capture_error(c, RuntimeError.exception("x"), [])
+    assert [%{"event" => "$error", "props" => props}] = :sys.get_state(c).events
+    assert map_size(props) <= 255
+    assert props["$session_start"] == true
+    assert props["$groups"] == %{"company" => "acme"}
+  end
+
   test "only the first queued event starts a session", %{client: c} do
     Duckpanel.track(c, "a")
     Duckpanel.track(c, "b")

@@ -19,6 +19,15 @@ defmodule Duckpanel.ServerClientTest do
 
   defp events(s), do: :sys.get_state(s).events
 
+  test "groups count toward the event property limit", %{opts: o} do
+    c = start_supervised!({S, o})
+    count = 255 - map_size(:sys.get_state(c).auto)
+    props = Map.new(1..count, &{"p#{&1}", 1})
+    S.track(c, "u", "full", props, groups: %{"company" => "acme"})
+    assert_receive "duckpanel: more than 255 properties"
+    assert events(c) == []
+  end
+
   test "release fields on events and timings", %{opts: o} do
     c =
       start_supervised!(
