@@ -10,7 +10,7 @@ defmodule Duckpanel.WireTest do
     expected_count =
       case package["version"] do
         "1.2." <> _ -> 6
-        "1.3." <> _ -> 31
+        "1.3." <> _ -> 35
         version -> flunk("Unsupported contract version: #{inspect(version)}")
       end
 
