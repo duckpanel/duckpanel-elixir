@@ -85,6 +85,8 @@ nothing.
 
 ## Screens
 
+Tracked events and user updates carry the current screen as `$screen_name` when known.
+
 Call `Duckpanel.screen(name)` when the screen changes. The client sends the
 name as given, so keep IDs out. It warns and truncates names longer than
 200 characters. For paths, use `Duckpanel.screen(Duckpanel.route_name(path))`.

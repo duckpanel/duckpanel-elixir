@@ -11,7 +11,7 @@ defmodule Duckpanel.Adapter do
         version: Duckpanel.version(),
         contract: "1.3",
         capabilities:
-          ~w(storage sync_storage gzip exceptions instances await_flush session_start release_on_events device_info dev_environment),
+          ~w(storage sync_storage gzip exceptions instances await_flush session_start release_on_events screen_on_events device_info dev_environment),
         skips: %{
           "C-PLAT-5" => "The standalone adapter has no host application version.",
           "C-PLAT-8" => "The headless core receives no shell lifecycle notifications.",

@@ -223,6 +223,7 @@ defmodule Duckpanel.Client do
          merged =
            s.super
            |> Map.merge(s.auto)
+           |> Map.merge(if s.screen, do: %{"$screen_name" => s.screen}, else: %{})
            |> Map.put("$session_id", session)
            |> Map.merge(normalize(props))
            |> mark(s, session),

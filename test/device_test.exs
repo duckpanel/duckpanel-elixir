@@ -307,6 +307,35 @@ defmodule Duckpanel.DeviceTest do
     assert clock.() >= first
   end
 
+  test "ordinary events capture the current screen when queued", %{client: c} do
+    Duckpanel.track(c, "opened")
+    Duckpanel.screen(c, "Shop")
+    Duckpanel.track(c, "viewed")
+    Duckpanel.screen(c, "Cart")
+    Duckpanel.track(c, "checkout")
+    Duckpanel.identify(c, "u")
+    Duckpanel.set_user_properties(c, %{tier: "a"})
+    Duckpanel.set_once(c, %{source: "web"})
+    Duckpanel.increment(c, "count")
+    Duckpanel.track(c, "custom", %{"$screen_name" => "Override"})
+    Duckpanel.time(c, "job")
+    Duckpanel.time_end(c, "job")
+
+    [opened, viewed, checkout, identify, set, once, add, custom, timing] =
+      :sys.get_state(c).events
+
+    refute Map.has_key?(opened["props"], "$screen_name")
+    assert viewed["props"]["$screen_name"] == "Shop"
+
+    for event <- [checkout, identify, set, once, add] do
+      assert event["props"]["$screen_name"] == "Cart"
+    end
+
+    assert custom["props"]["$screen_name"] == "Override"
+    assert timing["event"] == "$timing"
+    refute Map.has_key?(timing["props"], "$screen_name")
+  end
+
   test "screen appears in the hook and error trail", %{client: c} do
     Duckpanel.capture_error(c, RuntimeError.exception("first"), [])
     assert_receive {:report, first}

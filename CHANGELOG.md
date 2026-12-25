@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Device: tracked events, `$identify` and user-property events carry the current screen as `$screen_name`.
 - Both clients now include configured `$release`, `$update_id` and non-production `$environment` on every event.
 - Device: the first event of each session carries `$session_start: true`.
 - Both clients refuse `track("$group_set")` and drop caller or registered `$session_start`, `$groups`, `$referrer_host` and `$utm_*` properties with a warning.
