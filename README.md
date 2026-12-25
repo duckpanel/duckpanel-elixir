@@ -20,6 +20,9 @@ Start the default client once during application startup with your project key.
 The client sends events to the hosted endpoint `https://ingest.duckpanel.io`.
 You can read this default with `Duckpanel.default_endpoint/0`.
 
+Set `release`, `update_id` and `environment` at startup to include them on every event.
+Only error reports include `environment` in production.
+
 ## Self-hosting
 
 Pass your base URL explicitly when starting the client. The SDK never reads
@@ -199,6 +202,9 @@ that request. Concurrent handles keep their IDs and properties separate.
 Without a handle, pass the ID on each event or user update, as in
 `Duckpanel.ServerClient.track(MyApp.Analytics, id, "order_paid")`.
 Missing, empty or non-string IDs cause a warning and the call is dropped.
+
+Set `release`, `update_id` and `environment` at startup to include them on every event.
+Only error reports include `environment` in production.
 
 Events include `$platform` ("server"), `$runtime` ("elixir") and
 `$runtime_version` (from `System.version/0`). Later properties win in this

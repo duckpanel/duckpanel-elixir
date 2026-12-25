@@ -64,7 +64,7 @@ defmodule Duckpanel.Client do
             :debug_id,
             :update_id
           ]),
-        auto: Duckpanel.Metadata.automatic(opts),
+        auto: Map.merge(Duckpanel.Metadata.automatic(opts), Duckpanel.Metadata.release(opts)),
         choice: choice,
         out: out,
         ttl: ttl(opts, System.system_time(:millisecond), nil, logger)
@@ -243,7 +243,7 @@ defmodule Duckpanel.Client do
 
     auto =
       s.auto
-      |> Map.take(~w($platform $os $os_version $app_version))
+      |> Map.take(~w($platform $os $os_version $app_version $release $update_id $environment))
       |> Map.put("$session_id", session)
 
     with ms when is_integer(ms) <- Timing.duration_ms(start, s.clock.()),

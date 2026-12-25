@@ -19,6 +19,44 @@ defmodule Duckpanel.ServerClientTest do
 
   defp events(s), do: :sys.get_state(s).events
 
+  test "release fields on events and timings", %{opts: o} do
+    c =
+      start_supervised!(
+        {S,
+         [
+           release: "r1",
+           update_id: "u1",
+           environment: "staging",
+           default_props: %{"$release" => "default"}
+         ] ++ o}
+      )
+
+    S.track(c, "u", "opened")
+    S.time_end(S.time(c, "u", "job"))
+    assert [%{"event" => "opened"}, %{"event" => "$timing"}] = events(c)
+
+    for event <- events(c) do
+      assert %{"$release" => "r1", "$update_id" => "u1", "$environment" => "staging"} =
+               event["props"]
+    end
+
+    ctx = S.context(c, "u", %{"$release" => "context"})
+    S.track(ctx, "scoped")
+    assert List.last(events(c))["props"]["$release"] == "context"
+    S.track(c, "u", "custom", %{"$release" => "caller"})
+    assert List.last(events(c))["props"]["$release"] == "caller"
+  end
+
+  test "production environment appears only on errors and release has no default", %{opts: o} do
+    c = start_supervised!({S, o})
+    S.track(c, "u", "opened")
+    S.capture_error(c, RuntimeError.exception("x"))
+    assert [%{"props" => props}, %{"event" => "$error", "props" => error}] = events(c)
+    refute Map.has_key?(props, "$release")
+    refute Map.has_key?(props, "$environment")
+    assert error["$environment"] == "production"
+  end
+
   test "defaults and context drop reserved properties", %{opts: o} do
     s = start_supervised!({S, [default_props: %{"$groups" => "x"}] ++ o})
     assert_receive "duckpanel: $groups is reserved, dropped"

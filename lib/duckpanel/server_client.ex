@@ -165,11 +165,13 @@ defmodule Duckpanel.ServerClient do
       flush_at: Delivery.clamp(o, :flush_at, 50, 1, 500),
       max_queued_events: Delivery.clamp(o, :max_queued_events, 10_000, 100, 100_000),
       timeout: Delivery.clamp(o, :shutdown_timeout_ms, 5000, 0, 60_000),
-      auto: %{
-        "$platform" => "server",
-        "$runtime" => "elixir",
-        "$runtime_version" => System.version()
-      },
+      auto:
+        %{
+          "$platform" => "server",
+          "$runtime" => "elixir",
+          "$runtime_version" => System.version()
+        }
+        |> Map.merge(Duckpanel.Metadata.release(o)),
       super: normalize(defaults),
       error_opts:
         Keyword.take(o, [

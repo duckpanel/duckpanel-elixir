@@ -19,7 +19,27 @@ defmodule Duckpanel.Metadata do
       "$locale" => locale(lang),
       "$app_version" => opts[:app_version] || version(opts[:host_app])
     }
-    |> Map.reject(fn {_, v} -> not is_binary(v) or v == "" or not String.valid?(v) end)
+    |> valid_strings()
+  end
+
+  def release(opts) do
+    environment =
+      case opts[:environment] do
+        value when value in [:production, "production"] -> nil
+        value when is_atom(value) or is_binary(value) -> to_string(value)
+        _ -> nil
+      end
+
+    %{
+      "$release" => opts[:release],
+      "$update_id" => opts[:update_id],
+      "$environment" => environment
+    }
+    |> valid_strings()
+  end
+
+  defp valid_strings(props) do
+    Map.reject(props, fn {_, v} -> not is_binary(v) or v == "" or not String.valid?(v) end)
   end
 
   defp platform do

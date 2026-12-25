@@ -2,7 +2,7 @@ defmodule Duckpanel.DeviceTest do
   use ExUnit.Case
 
   @moduletag :tmp_dir
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     owner = self()
     {:ok, clock} = Agent.start_link(fn -> 0 end)
     {:ok, listener} = :gen_tcp.listen(0, active: false, ip: {127, 0, 0, 1})
@@ -10,19 +10,22 @@ defmodule Duckpanel.DeviceTest do
 
     {:ok, client} =
       Duckpanel.start_link(
-        name: :device,
-        clock: fn -> Agent.get(clock, &Function.identity/1) end,
-        ttl: %{days: 7},
-        app_version: "1.2",
-        project_key: "abc",
-        endpoint: "http://127.0.0.1:#{port}/",
-        storage_directory: dir,
-        flush_interval: 600_000,
-        logger: &send(owner, &1),
-        before_send: fn report ->
-          send(owner, {:report, report})
-          report
-        end
+        Map.get(tags, :options, []) ++
+          [
+            name: :device,
+            clock: fn -> Agent.get(clock, &Function.identity/1) end,
+            ttl: %{days: 7},
+            app_version: "1.2",
+            project_key: "abc",
+            endpoint: "http://127.0.0.1:#{port}/",
+            storage_directory: dir,
+            flush_interval: 600_000,
+            logger: &send(owner, &1),
+            before_send: fn report ->
+              send(owner, {:report, report})
+              report
+            end
+          ]
       )
 
     on_exit(fn ->
@@ -36,6 +39,35 @@ defmodule Duckpanel.DeviceTest do
       clock: clock,
       advance: fn ms -> Agent.update(clock, &(&1 + ms)) end
     }
+  end
+
+  @tag options: [release: "r1", update_id: "u1", environment: "staging"]
+  test "release fields on events and timings", %{client: c} do
+    Duckpanel.track(c, "opened")
+    Duckpanel.time(c, "job")
+    Duckpanel.time_end(c, "job")
+    assert [%{"event" => "opened"}, %{"event" => "$timing"}] = :sys.get_state(c).events
+
+    for event <- :sys.get_state(c).events do
+      assert %{"$release" => "r1", "$update_id" => "u1", "$environment" => "staging"} =
+               event["props"]
+    end
+
+    Duckpanel.track(c, "custom", %{"$release" => "caller"})
+    assert List.last(:sys.get_state(c).events)["props"]["$release"] == "caller"
+  end
+
+  @tag options: [environment: :production]
+  test "production environment appears only on errors and release has no default", %{client: c} do
+    Duckpanel.track(c, "opened")
+    Duckpanel.capture_error(c, RuntimeError.exception("x"), [])
+
+    assert [%{"props" => props}, %{"event" => "$error", "props" => error}] =
+             :sys.get_state(c).events
+
+    refute Map.has_key?(props, "$release")
+    refute Map.has_key?(props, "$environment")
+    assert error["$environment"] == "production"
   end
 
   test "register drops reserved properties", %{client: client} do

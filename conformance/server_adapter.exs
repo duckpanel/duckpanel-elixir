@@ -12,7 +12,8 @@ defmodule Duckpanel.ServerAdapter do
         sdk: Duckpanel.sdk_name(),
         version: Duckpanel.version(),
         contract: "1.3",
-        capabilities: ~w(server context signals gzip exceptions instances await_flush),
+        capabilities:
+          ~w(server context signals gzip exceptions instances await_flush release_on_events),
         skips: %{}
       }
     })
