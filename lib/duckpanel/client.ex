@@ -52,6 +52,7 @@ defmodule Duckpanel.Client do
         anon: anon,
         super: saved[:super] || %{},
         session_id: Queue.uuid(),
+        marked: nil,
         last: nil,
         trail: [],
         limits: %{},
@@ -209,6 +210,10 @@ defmodule Duckpanel.Client do
   defp session_id(s, time),
     do: if(s.last && time - s.last > 1_800_000, do: Queue.uuid(), else: s.session_id)
 
+  defp mark(props, s, session) do
+    if s.marked == session, do: props, else: Map.put(props, "$session_start", true)
+  end
+
   defp enqueue(s, name, props, opts, time, id) do
     props = Validation.drop_reserved(props, s.logger)
 
@@ -219,7 +224,8 @@ defmodule Duckpanel.Client do
            s.super
            |> Map.merge(s.auto)
            |> Map.put("$session_id", session)
-           |> Map.merge(normalize(props)),
+           |> Map.merge(normalize(props))
+           |> mark(s, session),
          :ok <- Validation.track(name, merged) do
       days = lifetime(s, name, opts, time)
       event = Wire.event(name, time, id, merged, days)
@@ -245,6 +251,7 @@ defmodule Duckpanel.Client do
       s.auto
       |> Map.take(~w($platform $os $os_version $app_version $release $update_id $environment))
       |> Map.put("$session_id", session)
+      |> mark(s, session)
 
     with ms when is_integer(ms) <- Timing.duration_ms(start, s.clock.()),
          {:ok, merged} <- Timing.properties(auto, props, name, ms) do
@@ -259,7 +266,7 @@ defmodule Duckpanel.Client do
   end
 
   defp append_event(s, event, session, time) do
-    %{s | session_id: session, last: time}
+    %{s | session_id: session, marked: session, last: time}
     |> Queue.push(event)
     |> Storage.append(event)
     |> pump()
@@ -273,9 +280,10 @@ defmodule Duckpanel.Client do
         %{s | limits: limits}
 
       {:send, props, limits} ->
+        props = mark(props, s, session)
         event = Wire.event("$error", time, s.distinct_id, props, lifetime(s, "$error", [], time))
 
-        %{s | limits: limits, last: time, session_id: session}
+        %{s | limits: limits, last: time, session_id: session, marked: session}
         |> Queue.push(event)
         |> Storage.save()
         |> pump()

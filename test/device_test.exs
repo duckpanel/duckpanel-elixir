@@ -41,6 +41,71 @@ defmodule Duckpanel.DeviceTest do
     }
   end
 
+  test "only the first queued event starts a session", %{client: c} do
+    Duckpanel.track(c, "a")
+    Duckpanel.track(c, "b")
+    assert [a, b] = :sys.get_state(c).events
+    assert a["props"]["$session_start"] == true
+    refute Map.has_key?(b["props"], "$session_start")
+  end
+
+  test "a refused track leaves the session mark", %{client: c} do
+    Duckpanel.track(c, "")
+    Duckpanel.track(c, "a")
+    assert [%{"props" => %{"$session_start" => true}}] = :sys.get_state(c).events
+  end
+
+  test "reset starts a new session", %{client: c} do
+    Duckpanel.track(c, "a")
+    Duckpanel.reset(c)
+    Duckpanel.track(c, "b")
+    assert List.last(:sys.get_state(c).events)["props"]["$session_start"] == true
+  end
+
+  test "idle rollover marks the next event", %{client: c} do
+    now = System.system_time(:millisecond)
+
+    for time <- [now, now + 1_800_001] do
+      GenServer.call(c, {:submit, {:track, "a", %{}, [], time}})
+    end
+
+    assert [_, b] = :sys.get_state(c).events
+    assert b["props"]["$session_start"] == true
+  end
+
+  test "a timing can start a session", %{client: c} do
+    Duckpanel.time(c, "job")
+    Duckpanel.time_end(c, "job")
+
+    assert [%{"event" => "$timing", "props" => %{"$session_start" => true}}] =
+             :sys.get_state(c).events
+  end
+
+  test "an error can start a session", %{client: c} do
+    Duckpanel.capture_error(c, RuntimeError.exception("x"), [])
+
+    assert [%{"event" => "$error", "props" => %{"$session_start" => true}}] =
+             :sys.get_state(c).events
+  end
+
+  test "before_send drop leaves the session mark", ctx do
+    c = performance_client(ctx, before_send: fn _ -> nil end)
+    Duckpanel.capture_error(c, RuntimeError.exception("x"), [])
+    Duckpanel.track(c, "a")
+    assert [%{"event" => "a", "props" => %{"$session_start" => true}}] = :sys.get_state(c).events
+  end
+
+  test "restart marks the first new event", ctx do
+    c = performance_client(ctx, [])
+    Duckpanel.track(c, "a")
+    GenServer.stop(c)
+    c = performance_client(ctx, [])
+    Duckpanel.track(c, "b")
+
+    assert %{"event" => "b", "props" => %{"$session_start" => true}} =
+             List.last(:sys.get_state(c).events)
+  end
+
   @tag options: [release: "r1", update_id: "u1", environment: "staging"]
   test "release fields on events and timings", %{client: c} do
     Duckpanel.track(c, "opened")
@@ -85,7 +150,10 @@ defmodule Duckpanel.DeviceTest do
 
     assert [%{"event" => "opened", "props" => props}] = :sys.get_state(client).events
 
-    for key <- ~w($session_start $groups $utm_source) do
+    assert props["$session_start"] == true
+    assert_receive "duckpanel: $session_start is reserved, dropped"
+
+    for key <- ~w($groups $utm_source) do
       warning = "duckpanel: #{key} is reserved, dropped"
       assert_receive ^warning
       refute Map.has_key?(props, key)
@@ -145,6 +213,7 @@ defmodule Duckpanel.DeviceTest do
                "$name" => "checkout",
                "$duration_ms" => 1234,
                "cart" => 3,
+               "$session_start" => true,
                "$session_id" => s.session_id
              })
 
