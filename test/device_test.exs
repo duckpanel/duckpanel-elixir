@@ -38,9 +38,31 @@ defmodule Duckpanel.DeviceTest do
     }
   end
 
+  test "register drops reserved properties", %{client: client} do
+    Duckpanel.register(client, %{"$session_start" => "x", "plan" => "a"})
+    assert_receive "duckpanel: $session_start is reserved, dropped"
+    assert :sys.get_state(client).super == %{"plan" => "a"}
+  end
+
+  test "track drops reserved properties", %{client: client} do
+    Duckpanel.track(client, "opened", %{
+      "$session_start" => "x",
+      :"$groups" => "y",
+      "$utm_source" => "z"
+    })
+
+    assert [%{"event" => "opened", "props" => props}] = :sys.get_state(client).events
+
+    for key <- ~w($session_start $groups $utm_source) do
+      warning = "duckpanel: #{key} is reserved, dropped"
+      assert_receive ^warning
+      refute Map.has_key?(props, key)
+    end
+  end
+
   test "track refuses SDK events and leaves user updates available", %{client: client} do
     for name <-
-          ~w($error $timing $app_start $screen_load $web_vitals $hang $frame_stats $network_stats) do
+          ~w($error $timing $app_start $screen_load $web_vitals $hang $frame_stats $network_stats $group_set) do
       Duckpanel.track(client, name)
       warning = "duckpanel: #{name} is reserved"
       assert_receive ^warning

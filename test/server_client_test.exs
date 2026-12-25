@@ -19,6 +19,27 @@ defmodule Duckpanel.ServerClientTest do
 
   defp events(s), do: :sys.get_state(s).events
 
+  test "defaults and context drop reserved properties", %{opts: o} do
+    s = start_supervised!({S, [default_props: %{"$groups" => "x"}] ++ o})
+    assert_receive "duckpanel: $groups is reserved, dropped"
+    S.track(S.context(s, "u", %{"$groups" => "y"}), "opened")
+    assert_receive "duckpanel: $groups is reserved, dropped"
+    assert [%{"props" => props}] = events(s)
+    refute Map.has_key?(props, "$groups")
+  end
+
+  test "track drops reserved properties", %{opts: o} do
+    s = start_supervised!({S, o})
+    S.track(s, "u", "opened", %{"$session_start" => "x", :"$groups" => "y", "$utm_source" => "z"})
+    assert [%{"event" => "opened", "props" => props}] = events(s)
+
+    for key <- ~w($session_start $groups $utm_source) do
+      warning = "duckpanel: #{key} is reserved, dropped"
+      assert_receive ^warning
+      refute Map.has_key?(props, key)
+    end
+  end
+
   test "default timer clock never decreases", %{opts: o} do
     s = start_supervised!({S, o})
     first = S.time(s, "u", "job").start
@@ -129,7 +150,7 @@ defmodule Duckpanel.ServerClientTest do
     c = S.context(s, "a")
 
     names =
-      ~w($timing $error $app_start $screen_load $web_vitals $hang $frame_stats $network_stats)
+      ~w($timing $error $app_start $screen_load $web_vitals $hang $frame_stats $network_stats $group_set)
 
     for name <- names do
       warning = "duckpanel: #{name} is reserved"

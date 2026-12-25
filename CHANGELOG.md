@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Both clients refuse `track("$group_set")` and drop caller or registered `$session_start`, `$groups`, `$referrer_host` and `$utm_*` properties with a warning.
 - Server crash reports from `capture_errors: true` now send `$fatal: false`, because a crashed process leaves the VM running.
 - On the device client, `capture_errors: true` was accepted and ignored in 0.1.0; it now reports crashed processes, so an app that already passes it starts sending those errors after upgrading.
 - Device `time` and `time_end` measure named operations.

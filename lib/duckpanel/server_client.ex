@@ -150,7 +150,7 @@ defmodule Duckpanel.ServerClient do
 
     :httpc.ssl_verify_host_options(true)
     interval = Delivery.clamp(o, :flush_interval, 10_000, 1000, 600_000)
-    defaults = Keyword.get(o, :default_props, %{})
+    defaults = Validation.drop_reserved(Keyword.get(o, :default_props, %{}), o[:logger])
     :ok = Validation.track("defaults", defaults)
     timeout = Keyword.get(o, :request_timeout, 30_000)
     true = is_integer(timeout) and timeout > 0
@@ -258,6 +258,7 @@ defmodule Duckpanel.ServerClient do
 
   defp record(s, id, scope, msg) do
     with true <- valid_id?(id),
+         scope = Validation.drop_reserved(scope, s.logger),
          :ok <- Validation.track("context", scope),
          base = s.super |> Map.merge(s.auto) |> Map.merge(normalize(scope)) |> Map.drop(@excluded),
          {:ok, next} <- prepare(s, id, base, msg) do
@@ -277,6 +278,7 @@ defmodule Duckpanel.ServerClient do
 
   defp prepare(s, id, base, {:event, name, props, opts}) do
     with false <- Validation.reserved?(name),
+         props = Validation.drop_reserved(props, s.logger),
          :ok <- Validation.track(name, props),
          merged = Map.drop(Map.merge(base, normalize(props)), @excluded),
          :ok <- Validation.track(name, merged),

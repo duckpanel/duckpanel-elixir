@@ -126,6 +126,8 @@ defmodule Duckpanel.Client do
   def handle_cast(message, s), do: {:noreply, update(message, s)}
 
   defp update({:register, props, _}, s) do
+    props = Validation.drop_reserved(props, s.logger)
+
     with :ok <- Validation.track("register", props),
          merged = Map.merge(s.super, normalize(props)),
          :ok <- Validation.track("register", merged) do
@@ -208,6 +210,8 @@ defmodule Duckpanel.Client do
     do: if(s.last && time - s.last > 1_800_000, do: Queue.uuid(), else: s.session_id)
 
   defp enqueue(s, name, props, opts, time, id) do
+    props = Validation.drop_reserved(props, s.logger)
+
     session = session_id(s, time)
 
     with :ok <- Validation.track(name, props),
