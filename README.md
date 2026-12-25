@@ -92,6 +92,23 @@ name as given, so keep IDs out. It warns and truncates names longer than
 200 characters. For paths, use `Duckpanel.screen(Duckpanel.route_name(path))`.
 For example, `/orders/42?tab=items` becomes `/orders/*`.
 
+## Groups
+
+The device remembers one account per type across restarts. Tracked events,
+user updates and errors include the current accounts in `$groups`. Timings omit them.
+Passing properties also queues a `$group_set` event.
+
+```elixir
+Duckpanel.group("company", "acme", %{plan: "pro"})
+Duckpanel.track("order_paid")
+Duckpanel.group("company", nil) # Forget this company
+```
+
+Use up to five types. Each type must contain 1–40 lowercase ASCII letters,
+digits or underscores. IDs must contain 1–255 Unicode characters.
+Invalid calls warn and leave accounts unchanged. Opting out keeps accounts
+and ignores group calls until opt-in. `Duckpanel.reset()` forgets all accounts.
+
 ## Performance options
 
 The device client accepts `performance` and `performance_sample_rate` (0–1,
@@ -212,6 +229,9 @@ Events include `$platform` ("server"), `$runtime` ("elixir") and
 `$runtime_version` (from `System.version/0`). Later properties win in this
 order — `default_props`, automatic properties, context properties, caller
 properties.
+
+Pass `groups: %{company: "acme"}` to `track` for one event or use
+`ServerClient.group/5` to set account properties without remembering the account.
 
 Server `track` refuses the reserved names `$error`, `$timing`, `$app_start`,
 `$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats`.

@@ -586,4 +586,33 @@ defmodule Duckpanel.ServerClientTest do
 
     assert Task.await(body) =~ "termination"
   end
+
+  test "groups apply only to the specified track", %{opts: o} do
+    c = start_supervised!({S, o})
+    groups = %{company: "acme"}
+    S.track(c, "u", "with", %{}, groups: groups)
+    S.track(c, "u", "without")
+    S.track(c, "u", "invalid", %{}, groups: %{"Company" => "acme"})
+    assert_receive "duckpanel: invalid groups"
+    S.group(c, "user-2", "company", "acme", %{plan: "pro"})
+    S.group(c, "u", "company", "acme", nil)
+    S.group(c, "u", "company", nil, %{})
+    assert_receive "duckpanel: invalid group"
+    S.capture_error(c, RuntimeError.exception("x"), groups: groups)
+    assert [first, second, invalid, set, %{"event" => "$error"} = error] = events(c)
+    assert first["props"]["$groups"] == %{"company" => "acme"}
+    assert invalid["event"] == "invalid"
+
+    assert %{
+             "event" => "$group_set",
+             "distinct_id" => "user-2",
+             "props" => %{
+               "$group_type" => "company",
+               "$group_id" => "acme",
+               "$set" => %{"plan" => "pro"}
+             }
+           } = set
+
+    for e <- [second, invalid, set, error], do: refute(Map.has_key?(e["props"], "$groups"))
+  end
 end

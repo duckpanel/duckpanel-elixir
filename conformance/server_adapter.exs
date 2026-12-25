@@ -2,7 +2,7 @@ defmodule Duckpanel.ServerAdapter do
   @moduledoc false
   alias Duckpanel.ServerClient
 
-  @options ~w(flush_at max_queued_events shutdown_timeout_ms default_props ttl time capture_errors environment release debug_id update_id)a
+  @options ~w(flush_at max_queued_events shutdown_timeout_ms default_props groups ttl time capture_errors environment release debug_id update_id)a
 
   def run do
     Application.put_env(:duckpanel, :logger, fn line -> write(%{warning: line}) end)
@@ -13,7 +13,7 @@ defmodule Duckpanel.ServerAdapter do
         version: Duckpanel.version(),
         contract: "1.3",
         capabilities:
-          ~w(server context signals gzip exceptions instances await_flush release_on_events),
+          ~w(server context signals gzip exceptions instances await_flush groups release_on_events),
         skips: %{}
       }
     })
@@ -71,6 +71,9 @@ defmodule Duckpanel.ServerAdapter do
     for {key, name} <- keys, Map.has_key?(opts, key), do: {name, opts[key]}
   end
 
+  defp nullable(:null), do: nil
+  defp nullable(value), do: value
+
   defp endpoint(%{"endpoint" => :null}), do: nil
   defp endpoint(args), do: args["endpoint"]
 
@@ -105,6 +108,9 @@ defmodule Duckpanel.ServerAdapter do
     do: ServerClient.time(c, a["name"])
 
   defp execute("time", a, c, id), do: ServerClient.time(c, id, a["name"])
+
+  defp execute("group", a, c, id),
+    do: ServerClient.group(c, id, a["type"], nullable(a["group_id"]), Map.get(a, "props"))
 
   defp execute("track", a, c, id),
     do: ServerClient.track(c, id, a["event"], Map.get(a, "props", %{}), options(a))

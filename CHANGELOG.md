@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Both clients support `group`. The device remembers accounts across restarts and server `track` accepts `groups:` per event.
 - Device: tracked events, `$identify` and user-property events carry the current screen as `$screen_name`.
 - Both clients now include configured `$release`, `$update_id` and non-production `$environment` on every event.
 - Device: the first event of each session carries `$session_start: true`.

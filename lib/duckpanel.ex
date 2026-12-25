@@ -76,6 +76,17 @@ defmodule Duckpanel do
   def time_end(client, name, props),
     do: submit(client, {:time_end, name, props, System.system_time(:millisecond)})
 
+  @doc "Remembers an account for future events. Pass nil as the ID to forget it."
+  def group(type, id), do: group(__MODULE__, type, id, nil)
+
+  def group(client, type, id) when is_atom(client) or is_pid(client),
+    do: group(client, type, id, nil)
+
+  def group(type, id, props), do: group(__MODULE__, type, id, props)
+
+  def group(client, type, id, props),
+    do: submit(client, {:group, {type, id, props}, System.system_time(:millisecond)})
+
   def track(event), do: track(__MODULE__, event, %{}, [])
 
   def track(client, event) when is_pid(client) or is_atom(client),

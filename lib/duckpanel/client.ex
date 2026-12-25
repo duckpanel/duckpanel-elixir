@@ -50,6 +50,7 @@ defmodule Duckpanel.Client do
         waiters: [],
         distinct_id: saved[:distinct_id] || anon,
         anon: anon,
+        groups: Map.get(saved, :groups, %{}),
         super: saved[:super] || %{},
         session_id: Queue.uuid(),
         marked: nil,
@@ -125,6 +126,24 @@ defmodule Duckpanel.Client do
   @impl true
   def handle_cast(_, %{out: true} = s), do: {:noreply, s}
   def handle_cast(message, s), do: {:noreply, update(message, s)}
+
+  defp update({:group, {type, id, props}, time}, s) do
+    groups = if is_nil(id), do: Map.delete(s.groups, type), else: Map.put(s.groups, type, id)
+
+    if Validation.group_type?(type) and Validation.groups?(groups) and
+         Validation.group_props?(props) do
+      s = Storage.save(%{s | groups: groups})
+
+      if is_nil(id) or is_nil(props) do
+        s
+      else
+        data = %{"$group_type" => type, "$group_id" => id, "$set" => normalize(props)}
+        enqueue(s, "$group_set", data, [], time, s.distinct_id)
+      end
+    else
+      invalid(s, "invalid group")
+    end
+  end
 
   defp update({:register, props, _}, s) do
     props = Validation.drop_reserved(props, s.logger)
@@ -214,6 +233,9 @@ defmodule Duckpanel.Client do
     if s.marked == session, do: props, else: Map.put(props, "$session_start", true)
   end
 
+  defp put_groups(props, groups) when map_size(groups) == 0, do: props
+  defp put_groups(props, groups), do: Map.put(props, "$groups", groups)
+
   defp enqueue(s, name, props, opts, time, id) do
     props = Validation.drop_reserved(props, s.logger)
 
@@ -225,6 +247,7 @@ defmodule Duckpanel.Client do
            |> Map.merge(s.auto)
            |> Map.merge(if s.screen, do: %{"$screen_name" => s.screen}, else: %{})
            |> Map.put("$session_id", session)
+           |> put_groups(s.groups)
            |> Map.merge(normalize(props))
            |> mark(s, session),
          :ok <- Validation.track(name, merged) do
@@ -281,7 +304,7 @@ defmodule Duckpanel.Client do
         %{s | limits: limits}
 
       {:send, props, limits} ->
-        props = mark(props, s, session)
+        props = props |> put_groups(s.groups) |> mark(s, session)
         event = Wire.event("$error", time, s.distinct_id, props, lifetime(s, "$error", [], time))
 
         %{s | limits: limits, last: time, session_id: session, marked: session}
@@ -333,6 +356,7 @@ defmodule Duckpanel.Client do
          distinct_id: id,
          session_id: Queue.uuid(),
          last: nil,
+         groups: %{},
          super: %{},
          trail: []
      })}

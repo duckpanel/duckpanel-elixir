@@ -58,6 +58,9 @@ defmodule Duckpanel.ServerClient do
 
   def time_end(_, _), do: Duckpanel.warn(nil, "invalid timer")
 
+  @doc "Sets account properties for a distinct ID without remembering the account."
+  def group(c, id, type, group_id, props), do: submit(c, id, {:group, type, group_id, props})
+
   def track(c, event), do: track(c, bound(c), event, %{}, [])
 
   def track(%__MODULE__{} = c, event, props) when is_map(props),
@@ -278,6 +281,44 @@ defmodule Duckpanel.ServerClient do
     s
   end
 
+  defp put_groups(props, nil, _), do: props
+
+  defp put_groups(props, groups, s) do
+    cond do
+      not Validation.groups?(groups) ->
+        warn(s, "invalid groups")
+        props
+
+      map_size(groups) == 0 ->
+        props
+
+      true ->
+        Map.put(props, "$groups", normalize(groups))
+    end
+  end
+
+  defp prepare(s, id, base, {:group, type, group_id, props}) do
+    cond do
+      not Validation.group_type?(type) or not Validation.group_id?(group_id) or
+          not Validation.group_props?(props) ->
+        {:error, "invalid group"}
+
+      is_nil(props) ->
+        {:ok, s}
+
+      true ->
+        merged =
+          Map.merge(base, %{
+            "$group_type" => type,
+            "$group_id" => group_id,
+            "$set" => normalize(props)
+          })
+
+        with :ok <- Validation.track("$group_set", merged),
+             do: enqueue(s, id, "$group_set", merged, [], now())
+    end
+  end
+
   defp prepare(s, id, base, {:event, name, props, opts}) do
     with false <- Validation.reserved?(name),
          props = Validation.drop_reserved(props, s.logger),
@@ -285,6 +326,7 @@ defmodule Duckpanel.ServerClient do
          merged = Map.drop(Map.merge(base, normalize(props)), @excluded),
          :ok <- Validation.track(name, merged),
          true <- Keyword.keyword?(opts) and is_integer(Keyword.get(opts, :time, 0)) do
+      merged = put_groups(merged, Keyword.get(opts, :groups), s)
       enqueue(s, id, name, merged, opts, Keyword.get(opts, :time, now()))
     else
       true -> {:error, "#{name} is reserved"}

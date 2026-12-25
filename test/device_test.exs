@@ -510,6 +510,71 @@ defmodule Duckpanel.DeviceTest do
       GenServer.stop(pid)
     end
   end
+
+  test "groups persist until forgotten or reset", ctx do
+    c = performance_client(ctx, [])
+    Duckpanel.track(c, "before")
+    Duckpanel.screen(c, "Shop")
+    Duckpanel.group(c, "company", "acme", %{plan: "pro"})
+    Duckpanel.group(c, "team", "t1")
+    Duckpanel.track(c, "both")
+    assert [before, set, both] = :sys.get_state(c).events
+    refute Map.has_key?(before["props"], "$groups")
+    company = %{"company" => "acme"}
+    assert set["event"] == "$group_set"
+
+    assert %{
+             "$screen_name" => "Shop",
+             "$group_type" => "company",
+             "$group_id" => "acme",
+             "$set" => %{"plan" => "pro"},
+             "$groups" => ^company
+           } = set["props"]
+
+    assert both["props"]["$groups"] == Map.put(company, "team", "t1")
+    Duckpanel.group(c, "team", nil)
+    GenServer.stop(c)
+    c = performance_client(ctx, [])
+    Duckpanel.track(c, "after")
+    Duckpanel.capture_error(c, RuntimeError.exception("x"), [])
+    Duckpanel.time(c, "job")
+    Duckpanel.time_end(c, "job")
+
+    assert [after_restart, %{"event" => "$error"} = error, %{"event" => "$timing"} = timing] =
+             Enum.take(:sys.get_state(c).events, -3)
+
+    assert after_restart["props"]["$groups"] == company
+    assert error["props"]["$groups"] == company
+    refute Map.has_key?(timing["props"], "$groups")
+    Duckpanel.opt_out(c)
+    Duckpanel.group(c, "company", "ignored")
+    Duckpanel.opt_in(c)
+    Duckpanel.track(c, "kept")
+    Duckpanel.reset(c)
+    Duckpanel.track(c, "cleared")
+    assert [kept, cleared] = :sys.get_state(c).events
+    assert kept["props"]["$groups"] == company
+    refute Map.has_key?(cleared["props"], "$groups")
+  end
+
+  test "invalid groups leave accounts and queue unchanged", %{client: c} do
+    groups = Map.new(~w(a b c d e), &{&1, "1"})
+    for {type, id} <- groups, do: Duckpanel.group(c, type, id)
+
+    for {type, id, props} <- [
+          {"Company", "2", %{}},
+          {"a", "", %{}},
+          {"a", String.duplicate("é", 256), %{}},
+          {"sixth", "2", %{}},
+          {"a", "2", []}
+        ] do
+      Duckpanel.group(c, type, id, props)
+      assert_receive "duckpanel: invalid group"
+    end
+
+    Duckpanel.track(c, "unchanged")
+    assert [%{"props" => %{"$groups" => ^groups}}] = :sys.get_state(c).events
+  end
 end
 
 defmodule Duckpanel.RouteTest do

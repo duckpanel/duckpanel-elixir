@@ -48,6 +48,7 @@ defmodule Duckpanel.Storage do
     true = is_integer(sequence) and sequence >= 0
     choice = saved["choice"]
     true = choice in [nil, :null, true, false]
+    groups = Map.get(saved, "groups", %{})
     super = Map.get(saved, "super", %{})
     true = is_map(super)
 
@@ -59,6 +60,7 @@ defmodule Duckpanel.Storage do
       sample: valid_sample(saved["sample"]),
       sequence: sequence,
       choice: choice,
+      groups: if(Duckpanel.Validation.groups?(groups), do: groups, else: %{}),
       super: super,
       anon: saved["anon"],
       distinct_id: saved["distinct_id"],
@@ -181,6 +183,7 @@ defmodule Duckpanel.Storage do
           :dropped,
           :choice,
           :super,
+          :groups,
           :anon,
           :distinct_id
         ])

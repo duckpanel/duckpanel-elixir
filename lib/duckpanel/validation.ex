@@ -2,6 +2,21 @@ defmodule Duckpanel.Validation do
   @moduledoc false
   alias Duckpanel.Wire
 
+  def group_type?(type), do: is_binary(type) and Regex.match?(~r/\A[a-z0-9_]{1,40}\z/, type)
+
+  def group_id?(id),
+    do: is_binary(id) and id != "" and String.valid?(id) and length(String.codepoints(id)) <= 255
+
+  def groups?(groups) when is_non_struct_map(groups) and map_size(groups) <= 5 do
+    Enum.all?(groups, fn {type, id} ->
+      key?(type) and group_type?(to_string(type)) and group_id?(id)
+    end)
+  end
+
+  def groups?(_), do: false
+
+  def group_props?(props), do: is_nil(props) or track("$group_set", props) == :ok
+
   def reserved?(name),
     do:
       name in ~w($error $timing $app_start $screen_load $web_vitals $hang $frame_stats $network_stats $group_set)
